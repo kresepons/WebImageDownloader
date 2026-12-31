@@ -7,6 +7,7 @@ tasks.json
 # 构建产物与临时目录
 dist/
 build_tmp/
+_release/
 *.spec
 
 # Python 缓存
