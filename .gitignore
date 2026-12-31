@@ -1,0 +1,26 @@
+# 运行时个人设置与记录（含加密 Cookie、下载历史、任务进度）
+config.json
+tasks.json
+.wid_browser_profile/
+.workbuddy/
+
+# 构建产物与临时目录
+dist/
+build_tmp/
+*.spec
+
+# Python 缓存
+__pycache__/
+*.py[cod]
+*.pyc
+
+# 备份与临时文件
+*.bak
+*.tmp
+_*.html
+_*.txt
+
+# 外部站点解析器（由用户自行放置，不随仓库分发）
+sites/*.py
+!sites/__init__.py
+!sites/base.py
