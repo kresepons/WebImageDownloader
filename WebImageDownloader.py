@@ -21,6 +21,7 @@ import ctypes
 import inspect
 import json
 import os
+import random
 import re
 import subprocess
 import sys
@@ -28,13 +29,14 @@ import threading
 import time
 import winreg
 from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urlsplit
 
 import requests
 
 from sites import LOAD_ERRORS, detect_parser, is_supported_album_url, list_sites
 from sites.base import DEFAULT_HEADERS as HEADERS
 from cookie_grabber import CookieGrabber, base_domain, cookies_to_header
-from image_convert import convert_to_webp
+from image_convert import to_webp_bytes
 
 # ---------------- 路径与配置 ----------------
 
@@ -257,50 +259,184 @@ def has_image(out_dir: str, idx: int) -> str:
     return ""
 
 
+def count_present(out_dir: str, total: int) -> int:
+    """统计 1..total 中实际已落盘的图片数（以磁盘文件为准，不信任持久化进度）。"""
+    if total <= 0:
+        return 0
+    return sum(1 for idx in range(1, total + 1) if has_image(out_dir, idx))
+
+
+# 按域名限制并发下载数：防止多个任务同时命中同一 CDN 被打限流；
+# 收到 429/503 时该域名并发减半并进入冷却，连续成功后缓慢恢复。
+HOST_MAX_CONCURRENCY = 6
+HOST_RECOVER_STREAK = 8
+_HOST_GATES = {}
+_HOST_GATES_LOCK = threading.Lock()
+
+
+class _HostGate:
+    """单域名自适应并发闸门（线程安全）。"""
+
+    def __init__(self, limit: int):
+        self.limit = limit
+        self.active = 0
+        self.cooldown_until = 0.0
+        self.success_streak = 0
+        self.cond = threading.Condition()
+
+    def acquire(self, stop_evt: threading.Event) -> bool:
+        with self.cond:
+            while True:
+                if stop_evt.is_set():
+                    return False
+                now = time.time()
+                if self.active < self.limit and now >= self.cooldown_until:
+                    self.active += 1
+                    return True
+                wait = 0.25
+                if self.cooldown_until > now:
+                    wait = min(0.25, self.cooldown_until - now)
+                self.cond.wait(max(0.02, wait))
+
+    def release(self, ok: bool, rate_limited: bool = False, retry_after: float = 0.0):
+        with self.cond:
+            self.active = max(0, self.active - 1)
+            if rate_limited:
+                self.limit = max(1, self.limit // 2)
+                self.cooldown_until = max(self.cooldown_until,
+                                          time.time() + max(2.0, min(60.0, retry_after or 0.0)))
+                self.success_streak = 0
+            elif ok:
+                self.success_streak += 1
+                if self.limit < HOST_MAX_CONCURRENCY and self.success_streak >= HOST_RECOVER_STREAK:
+                    self.limit += 1
+                    self.success_streak = 0
+            self.cond.notify_all()
+
+
+def _host_gate(host: str) -> _HostGate:
+    key = (host or "").lower()
+    with _HOST_GATES_LOCK:
+        g = _HOST_GATES.get(key)
+        if g is None:
+            g = _HostGate(HOST_MAX_CONCURRENCY)
+            _HOST_GATES[key] = g
+        return g
+
+
+def _retry_after(r, default: float) -> float:
+    v = r.headers.get("Retry-After")
+    if v:
+        try:
+            return max(0.0, min(60.0, float(v)))
+        except (TypeError, ValueError):
+            pass
+    return default
+
+
+def _sleep_interruptible(sec: float, stop_evt: threading.Event) -> bool:
+    """可被停止事件打断的睡眠；被中断返回 False。"""
+    end = time.time() + max(0.0, sec)
+    while True:
+        if stop_evt.is_set():
+            return False
+        left = end - time.time()
+        if left <= 0:
+            return True
+        time.sleep(min(0.2, left))
+
+
+# 明确不可重试的永久失败状态码（图片地址失效/无权限）
+PERMANENT_HTTP = (400, 401, 403, 404, 405, 410, 451)
+RATE_LIMIT_HTTP = (429, 503)
+
+
 def download_one(url: str, out_dir: str, idx: int, session: requests.Session,
                  headers: dict, stop_evt: threading.Event,
                  webp: bool = True) -> str:
-    """下载单张图片，已存在则跳过；返回 "ok" / "skip" / "fail" / "stop"。"""
+    """下载单张图片，已存在则跳过；返回 "ok" / "skip" / "fail" / "stop"。
+
+    按域名自适应限流：429/503 尊重 Retry-After 退避并降并发；404/403 等直接判失败不重试。
+    """
     if stop_evt.is_set():
         return "stop"
     if has_image(out_dir, idx):
         return "skip"
     url_ext = os.path.splitext(url.split("?")[0])[1].lower() or ".jpg"
-    for attempt in range(3):
+    gate = _host_gate(urlsplit(url).hostname or "")
+    max_attempts = 5
+    for attempt in range(1, max_attempts + 1):
         if stop_evt.is_set():
             return "stop"
+        if not gate.acquire(stop_evt):
+            return "stop"
+        ok = False
+        rate_limited = False
+        retry_after = 0.0
+        permanent = False
         try:
-            with session.get(url, headers=headers, timeout=30, stream=True) as r:
-                r.raise_for_status()
-                head, chunks = b"", []
-                for chunk in r.iter_content(1024 * 256):
-                    if not chunk:
-                        continue
+            with session.get(url, headers=headers, timeout=(30, 300), stream=True) as r:
+                status = r.status_code
+                if status in RATE_LIMIT_HTTP:
+                    rate_limited = True
+                    retry_after = _retry_after(r, 0.0)
+                elif status in PERMANENT_HTTP:
+                    permanent = True
+                elif status >= 400:
+                    raise requests.HTTPError(f"HTTP {status}")
+                else:
+                    head, chunks = b"", []
+                    for chunk in r.iter_content(1024 * 256):
+                        if not chunk:
+                            continue
+                        if not head:
+                            head = chunk[:16]
+                        chunks.append(chunk)
                     if not head:
-                        head = chunk[:16]
-                    chunks.append(chunk)
-                if not head:
-                    raise ValueError("空响应")
-                path = os.path.join(out_dir, f"{idx:03d}{sniff_ext(head, url_ext)}")
-                tmp = path + ".part"
-                with open(tmp, "wb") as f:
-                    for c in chunks:
-                        f.write(c)
-                os.replace(tmp, path)
-                if webp:
-                    convert_to_webp(path)
-                return "ok"
+                        raise ValueError("空响应")
+                    ext = sniff_ext(head, url_ext)
+                    raw = b"".join(chunks)
+                    if webp and ext != ".webp":
+                        # 下载阶段直接在内存转 WebP，原图不落盘；动图/转码失败才写原文件
+                        webp_data = to_webp_bytes(raw)
+                        if webp_data:
+                            path = os.path.join(out_dir, f"{idx:03d}.webp")
+                            tmp = path + ".part"
+                            with open(tmp, "wb") as f:
+                                f.write(webp_data)
+                            os.replace(tmp, path)
+                            ok = True
+                            return "ok"
+                    path = os.path.join(out_dir, f"{idx:03d}{ext}")
+                    tmp = path + ".part"
+                    with open(tmp, "wb") as f:
+                        f.write(raw)
+                    os.replace(tmp, path)
+                    ok = True
+                    return "ok"
         except Exception:
-            if attempt == 2:
-                return "fail"
-            time.sleep(0.6 + attempt * 0.6)
+            pass
+        finally:
+            gate.release(ok, rate_limited=rate_limited, retry_after=retry_after)
+        if permanent:
+            return "fail"
+        if attempt >= max_attempts:
+            break
+        if rate_limited:
+            # 优先 Retry-After；缺省用指数退避 + 抖动，避免多线程同时再撞限流
+            back = retry_after if retry_after > 0 else min(30.0, 3.0 * (2 ** (attempt - 1)))
+            wait = min(60.0, back + random.uniform(0.2, 0.8))
+        else:
+            wait = 0.6 * attempt + random.uniform(0.1, 0.4)
+        if not _sleep_interruptible(wait, stop_evt):
+            return "stop"
     return "fail"
 
 
 # ---------------- 任务对象 ----------------
 
 PHASES = {
-    "queued": "排队中",
+    "queued": "等待中",
     "parsing": "解析中",
     "downloading": "下载中",
     "paused": "已暂停",
@@ -330,21 +466,28 @@ class Task:
         self.pages_total = 0
         self.images_total = 0
         self.images_done = 0
-        self.images = []          # 运行时内存，不持久化（签名链接会过期）
+        self.images = []          # 解析结果（随 tasks.json 持久化，重启后无需重新解析）
+        self.parse_state = None   # 解析器导出的可恢复状态（如 asiaon 的 ZIP 条目表）
+        self.images_cached = False  # images 是否来自本地快照（链接失效时可触发重解析）
+        self.reparse_tried = False  # 本轮启动是否已因缓存失效重解析过一次
         self.out_dir = ""
         self.error = ""
         self.stop_evt = threading.Event()
         self.lock = threading.Lock()
 
     def to_dict(self) -> dict:
-        return {
+        d = {
             "id": self.id, "url": self.url, "parser_id": self.parser_id,
             "parser_name": self.parser_name, "title": self.title,
             "phase": "paused" if self.phase in ("queued", "parsing", "downloading") else self.phase,
             "pages_done": self.pages_done, "pages_total": self.pages_total,
             "images_total": self.images_total, "images_done": self.images_done,
             "out_dir": self.out_dir, "error": self.error,
+            # 有 parse_state 时由解析器按状态重建地址，原始 images 无需落盘
+            "images": list(self.images) if (self.images and not self.parse_state) else [],
+            "parse_state": self.parse_state,
         }
+        return d
 
     @classmethod
     def from_dict(cls, d: dict) -> "Task":
@@ -358,6 +501,10 @@ class Task:
         t.pages_total = int(d.get("pages_total", 0) or 0)
         t.images_total = int(d.get("images_total", 0) or 0)
         t.images_done = int(d.get("images_done", 0) or 0)
+        imgs = d.get("images")
+        t.images = [u for u in imgs if isinstance(u, str) and u] if isinstance(imgs, list) else []
+        ps = d.get("parse_state")
+        t.parse_state = ps if isinstance(ps, dict) else None
         t.out_dir = d.get("out_dir", "")
         t.error = d.get("error", "")
         return t
@@ -372,18 +519,18 @@ class TaskEngine:
         self.app = app
         self.tasks = []
         self.parse_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="wid-parse")
-        self.download_pool = ThreadPoolExecutor(max_workers=32, thread_name_prefix="wid-dl")
-        self._dl_sem = threading.BoundedSemaphore(max(1, app.download_workers))
-        self._dl_sem_active = app.download_workers
+        # 每个正在下载的任务占一个线程；最多同时运行 download_workers 个任务
+        self.download_pool = ThreadPoolExecutor(max_workers=16, thread_name_prefix="wid-dl")
         self._lock = threading.Lock()
         self._parsing = 0
-        self._sched_lock = threading.Lock()
+        self._downloading = set()       # 正在下载的任务 id
+        self._dl_limit = max(1, app.download_workers)
+        self._sched_lock = threading.RLock()
 
     def set_download_workers(self, n: int):
-        with self._lock:
-            # 用一个新信号量替换旧信号量；已在途作业仍持有旧信号量直到结束
-            self._dl_sem = threading.BoundedSemaphore(max(1, n))
-            self._dl_sem_active = n
+        """调整并发下载任务数；调大时立即放行等待中的任务，调小只影响后续放行。"""
+        self._dl_limit = max(1, int(n))
+        self._admit_downloads()
 
     def add(self, url: str, start: bool = True) -> Task:
         parser = detect_parser(url)
@@ -400,7 +547,13 @@ class TaskEngine:
 
     def remove(self, task_id: str):
         with self._lock:
+            task = next((t for t in self.tasks if t.id == task_id), None)
             self.tasks = [t for t in self.tasks if t.id != task_id]
+        if task:
+            with task.lock:
+                task.stop_evt.set()
+                if task.phase in ("queued", "parsing", "downloading"):
+                    task.phase = "paused"
         self.save()
         self.app.ui(self.app.refresh_tasks)
 
@@ -408,6 +561,7 @@ class TaskEngine:
         with t.lock:
             t.stop_evt.clear()
             t.error = ""
+            t.reparse_tried = False
             t.phase = "queued"
         self.save()
         self.app.ui(self.app.refresh_tasks)
@@ -421,11 +575,50 @@ class TaskEngine:
         self.save()
         self.app.ui(self.app.refresh_tasks)
 
+    def pause_all(self) -> int:
+        """暂停所有排队/解析/下载中的任务，返回实际暂停的数量。"""
+        with self._lock:
+            tasks = list(self.tasks)
+        n = 0
+        for t in tasks:
+            with t.lock:
+                if t.phase in ("queued", "parsing", "downloading"):
+                    t.stop_evt.set()
+                    t.phase = "paused"
+                    n += 1
+        if n:
+            self.save()
+            self.app.ui(self.app.refresh_tasks)
+        return n
+
+    def start_all(self) -> int:
+        """启动所有未完成任务（暂停/失败）；已完成、进行中、排队中的不重复启动。"""
+        with self._lock:
+            tasks = list(self.tasks)
+        n = 0
+        for t in tasks:
+            with t.lock:
+                if t.phase in ("done", "queued", "parsing", "downloading"):
+                    continue
+                t.stop_evt.clear()
+                t.error = ""
+                t.reparse_tried = False
+                t.phase = "queued"
+                n += 1
+        if n:
+            self.save()
+            self.app.ui(self.app.refresh_tasks)
+            self.schedule()
+        return n
+
     def redownload_task(self, t: Task):
         """清空图集目录内已下载图片，重新解析并覆盖下载（保留 .url 快捷方式）。"""
         with t.lock:
             out_dir = t.out_dir
             t.images = []
+            t.parse_state = None
+            t.images_cached = False
+            t.reparse_tried = False
             t.out_dir = ""
             t.images_total = 0
             t.images_done = 0
@@ -444,26 +637,78 @@ class TaskEngine:
         self.start_task(t)
 
     def schedule(self):
-        """按 parse_workers 限制同时解析的任务数。"""
+        """按 parse_workers 限制同时解析的任务数；解析完的任务交给下载调度。"""
         with self._sched_lock:
             limit = max(1, self.app.parse_workers)
             while self._parsing < limit:
                 with self._lock:
+                    # 已有图片和目录（暂停后恢复）的任务不需要重新解析，留给下载调度
                     cand = next((t for t in reversed(self.tasks)
-                                 if t.phase == "queued"), None)
+                                 if t.phase == "queued"
+                                 and not (t.images and t.out_dir)), None)
                 if not cand:
                     break
                 with cand.lock:
-                    if cand.phase != "queued":
-                        continue
-                    if cand.images and cand.out_dir:
-                        # 本次运行内暂停后恢复：无需重新解析，直接续下载
-                        cand.phase = "downloading"
-                        self._submit_downloads(cand)
+                    if cand.phase != "queued" or (cand.images and cand.out_dir):
                         continue
                     cand.phase = "parsing"
                 self._parsing += 1
                 self.parse_pool.submit(self._run_parse, cand)
+                self.app.ui(self.app.update_task_row, cand)
+            self._admit_downloads()
+
+    def _admit_downloads(self):
+        """在并发下载任务数上限内，按先后顺序把等待中的任务提升为下载中。"""
+        with self._sched_lock:
+            limit = max(1, self._dl_limit)
+            while len(self._downloading) < limit:
+                with self._lock:
+                    cand = next((t for t in reversed(self.tasks)
+                                 if t.phase == "queued" and t.images and t.out_dir
+                                 and t.id not in self._downloading), None)
+                if not cand:
+                    break
+                with cand.lock:
+                    if cand.phase != "queued" or not cand.images or not cand.out_dir:
+                        continue
+                    if cand.images_total and cand.images_done >= cand.images_total \
+                            and not cand.stop_evt.is_set():
+                        # 标 done 前以磁盘文件复核，防止进度虚高导致缺图
+                        actual = count_present(cand.out_dir, cand.images_total)
+                        cand.images_done = min(cand.images_total, actual)
+                        if actual >= cand.images_total:
+                            cand.phase = "done"
+                            self.app.mark_done(cand.url)
+                            self.app.ui(self.app.update_task_row, cand)
+                            continue
+                    cand.phase = "downloading"
+                self._downloading.add(cand.id)
+                self.download_pool.submit(self._run_task_download, cand)
+                self.app.ui(self.app.update_task_row, cand)
+
+    def _release_download(self, t: Task):
+        with self._sched_lock:
+            self._downloading.discard(t.id)
+        # 释放后统一走一次调度：可能补位下载，也可能是缓存失效后重新解析
+        self.schedule()
+
+    def _restore_cached_images(self, t: Task) -> list:
+        """按本地快照恢复解析结果；失败返回空列表（由调用方回退为重新解析）。"""
+        if not t.out_dir or (not t.images and not t.parse_state):
+            return []
+        parser = detect_parser(t.url.rstrip("/") + "/")
+        restore = getattr(parser, "restore_state", None)
+        export = getattr(parser, "export_state", None)
+        if callable(restore) or callable(export):
+            # 解析器声明了状态导出（如 asiaon 本机代理地址）：只能按状态重建
+            if not t.parse_state or not callable(restore):
+                return []
+            try:
+                imgs = restore(t.url, t.parse_state)
+            except Exception:
+                return []
+            return [u for u in (imgs or []) if isinstance(u, str) and u]
+        return list(t.images)
 
     def _run_parse(self, t: Task):
         try:
@@ -504,20 +749,34 @@ class TaskEngine:
             out_dir = self.app.task_out_dir(parser.id, title, len(images))
             os.makedirs(out_dir, exist_ok=True)
             write_url_shortcut(out_dir, t.url)
+            # 导出解析结果快照，持久化到 tasks.json，重启后续下无需重新解析
+            parse_state = None
+            export = getattr(parser, "export_state", None)
+            if callable(export):
+                try:
+                    st = export(base, title, images)
+                    parse_state = st if isinstance(st, dict) else None
+                except Exception:
+                    parse_state = None
             with t.lock:
                 t.title = title
                 t.images = images
+                t.parse_state = parse_state
+                t.images_cached = False
                 t.out_dir = out_dir
                 t.images_total = len(images)
-                t.images_done = existing_image_count(out_dir)
+                t.images_done = count_present(out_dir, len(images))
                 t.pages_done = t.pages_total or t.pages_done
-                t.phase = "downloading" if t.images_done < t.images_total else "done"
+                # 解析完成后先进入等待，由下载调度按并发数放行
+                t.phase = "queued" if t.images_done < t.images_total else "done"
             if t.phase == "done":
                 self.app.mark_done(t.url)
+                self.save()
+                self.app.ui(self.app.refresh_tasks)
             else:
-                self._submit_downloads(t)
-            self.save()
-            self.app.ui(self.app.refresh_tasks)
+                self._admit_downloads()
+                self.save()
+                self.app.ui(self.app.refresh_tasks)
         except Exception as e:
             with t.lock:
                 t.error = short_err(e)
@@ -527,49 +786,136 @@ class TaskEngine:
         finally:
             session.close()
 
-    def _submit_downloads(self, t: Task):
-        with t.lock:
-            if t.phase != "downloading" or not t.images:
-                return
-            images = list(t.images)
-            out_dir = t.out_dir
-        for idx, u in enumerate(images, 1):
-            if has_image(out_dir, idx):
-                with t.lock:
-                    t.images_done += 1
-                continue
-            self.download_pool.submit(self._run_download, t, idx, u, out_dir)
+    IMG_WORKERS_PER_TASK = 3   # 单个任务内并行下载的图片数（任务并发仍由 download_workers 控制）
 
-    def _run_download(self, t: Task, idx: int, url: str, out_dir: str):
-        sem = self._dl_sem
-        sem.acquire()
+    def _run_task_download(self, t: Task):
+        """占用一个并发下载位，图片级并行下载该任务的未完成图片。"""
+        finished = False
+        sessions = []
+        sessions_lock = threading.Lock()
         try:
-            if t.stop_evt.is_set() or t.phase in ("paused", "done", "error"):
-                return
-            session = self.app.make_session(t.parser_id)
-            try:
-                res = download_one(url, out_dir, idx, session,
-                                   self.app.download_headers(t.url, t.parser_id), t.stop_evt,
-                                   webp=self.app.convert_webp)
-            finally:
-                session.close()
-            if res == "stop":
-                return
             with t.lock:
-                if res in ("ok", "skip"):
-                    t.images_done = min(t.images_total, t.images_done + 1)
-                if t.images_total and t.images_done >= t.images_total and not t.stop_evt.is_set():
-                    t.phase = "done"
-                    finished = True
-                else:
-                    finished = False
-            self.app.ui(self.app.update_task_row, t)
+                if t.phase != "downloading" or not t.images:
+                    return
+                images = list(t.images)
+                out_dir = t.out_dir
+                total = t.images_total or len(images)
+                cached = t.images_cached
+            os.makedirs(out_dir, exist_ok=True)
+            # 续下时以磁盘实际文件为准校正进度（tasks.json 进度可能滞后）
+            with t.lock:
+                t.images_done = min(total, count_present(out_dir, len(images)))
+            cancel = threading.Event()
+            local = threading.local()
+            headers = self.app.download_headers(t.url, t.parser_id)
+            webp = self.app.convert_webp
+            save_mark = [0.0, -10]        # [上次落盘时间, 上次落盘时的已完成数]
+
+            def worker_session():
+                s = getattr(local, "session", None)
+                if s is None:
+                    s = self.app.make_session(t.parser_id)
+                    local.session = s
+                    with sessions_lock:
+                        sessions.append(s)
+                return s
+
+            def do_one(idx):
+                if t.stop_evt.is_set() or cancel.is_set():
+                    return "stop"
+                with t.lock:
+                    if t.phase != "downloading":
+                        return "stop"
+                try:
+                    res = download_one(images[idx - 1], out_dir, idx, worker_session(),
+                                       headers, t.stop_evt, webp=webp)
+                except Exception:
+                    res = "fail"
+                if res == "stop":
+                    return res
+                if res == "fail":
+                    # 单张失败不立刻判整个任务失败：其余图片继续下，缺图由后续校验/补下处理
+                    return res
+                with t.lock:
+                    if res == "ok":
+                        t.images_done = min(total, t.images_done + 1)
+                    done_now = t.images_done
+                # 进度节流落盘：每 10 张或每 5 秒写一次 tasks.json
+                now = time.time()
+                if done_now - save_mark[1] >= 10 or now - save_mark[0] >= 5:
+                    save_mark[0], save_mark[1] = now, done_now
+                    self.save()
+                self.app.ui(self.app.update_task_row, t)
+                return res
+
+            def run_batch(todo):
+                if not todo:
+                    return
+                n = min(self.IMG_WORKERS_PER_TASK, len(todo))
+                with ThreadPoolExecutor(max_workers=n, thread_name_prefix="wid-img") as ex:
+                    for _ in ex.map(do_one, todo):
+                        pass
+
+            def missing_list():
+                return [idx for idx in range(1, len(images) + 1) if not has_image(out_dir, idx)]
+
+            todo = missing_list()
+            run_batch(todo)
+            # 首轮结束后缺图且任务仍在下载中 → 补下一轮。
+            # 缓存的旧解析结果（链接可能已过期）不做补下，直接走重解析
+            with t.lock:
+                still = t.phase == "downloading" and not t.stop_evt.is_set()
+            if still and not cached:
+                retry = missing_list()
+                if retry:
+                    cancel.clear()
+                    run_batch(retry)
+
+            # 完成前逐个核对磁盘文件，不齐不算完成
+            actual = min(total, count_present(out_dir, len(images)))
+            requeued = False
+            with t.lock:
+                t.images_done = actual
+                if t.phase == "downloading" and not t.stop_evt.is_set():
+                    if total and actual >= total:
+                        t.phase = "done"
+                        finished = True
+                    elif t.images_cached and not t.reparse_tried:
+                        # 本地缓存的解析结果已失效（地址过期/代理重建失败）→ 丢弃缓存重新解析一次
+                        t.reparse_tried = True
+                        t.images = []
+                        t.parse_state = None
+                        t.images_cached = False
+                        t.error = ""
+                        t.phase = "queued"
+                        requeued = True
+                    else:
+                        t.error = f"下载不完整（{actual}/{total}）"
+                        t.phase = "error"
+                elif t.stop_evt.is_set() and t.phase == "downloading":
+                    t.phase = "paused"
             if finished:
                 self.app.mark_done(t.url)
+            if requeued:
                 self.save()
                 self.app.ui(self.app.refresh_tasks)
+            elif finished or t.phase in ("paused", "error"):
+                self.save()
+                self.app.ui(self.app.refresh_tasks)
+        except Exception as e:
+            with t.lock:
+                if t.phase == "downloading":
+                    t.error = short_err(e)
+                    t.phase = "error"
+            self.save()
+            self.app.ui(self.app.refresh_tasks)
         finally:
-            sem.release()
+            for s in sessions:
+                try:
+                    s.close()
+                except Exception:
+                    pass
+            self._release_download(t)
 
     def save(self):
         with self._lock:
@@ -580,9 +926,34 @@ class TaskEngine:
         raw = load_json(TASKS_PATH, [])
         if not isinstance(raw, list):
             return
+        tasks = []
+        for d in raw:
+            if not (isinstance(d, dict) and d.get("url")):
+                continue
+            t = Task.from_dict(d)
+            # 恢复本地解析快照（重启后续下无需重新解析）
+            restored = self._restore_cached_images(t)
+            if restored:
+                t.images = restored
+                t.images_cached = True
+                t.images_total = len(restored)
+                t.images_done = min(t.images_total, count_present(t.out_dir, t.images_total))
+            else:
+                t.images = []
+                t.parse_state = None
+                t.images_cached = False
+            t.reparse_tried = False
+            # 旧版进度可能虚高：标 done 但磁盘缺图的任务降级为暂停，便于重新启动补齐
+            if t.phase == "done" and t.images_total > 0:
+                actual = count_present(t.out_dir, t.images_total)
+                if actual < t.images_total:
+                    t.phase = "paused"
+                    t.images_done = actual
+                    t.error = f"上次未下载完整（{actual}/{t.images_total}）"
+            tasks.append(t)
         with self._lock:
             # 重启后一律暂停，不自动续跑
-            self.tasks = [Task.from_dict(d) for d in raw if isinstance(d, dict) and d.get("url")]
+            self.tasks = tasks
         self.save()
 
 
@@ -688,6 +1059,12 @@ class Api:
     def task_action(self, task_id="", action=""):
         return self._app.task_action(task_id or "", action or "")
 
+    def pause_all(self):
+        return self._app.pause_all()
+
+    def start_all(self):
+        return self._app.start_all()
+
     # ---------- 保存目录 ----------
     def set_save_dir(self, path=""):
         return self._app.set_save_dir(path or "")
@@ -707,6 +1084,9 @@ class Api:
 
     def set_col_widths(self, widths=None):
         return self._app.set_col_widths(widths or [])
+
+    def set_page_size(self, n=50):
+        return self._app.set_page_size(n)
 
     def get_settings(self):
         return self._app.get_settings()
@@ -880,6 +1260,7 @@ class App:
         self.site_per_dir = bool(self.cfg.get("site_per_dir", False))
         self.clipboard_on = bool(self.cfg.get("clipboard", True))
         self.convert_webp = bool(self.cfg.get("convert_webp", True))
+        self.page_size = self._norm_page_size(self.cfg.get("page_size", 50))
         self.site_dirs = self.cfg.get("site_dirs") or {}
         self.site_cookies = self.cfg.get("site_cookies") or {}
         if not isinstance(self.site_dirs, dict):
@@ -998,19 +1379,20 @@ class App:
         return counts
 
     def _row_state(self, t: Task):
-        """返回 (百分比 0-100, 进度文案, kind: accent/ok/err/warn/muted)。"""
+        """返回 (百分比 0-100, 进度文案, kind: cyan/accent/ok/err/warn/muted)。"""
         if t.phase == "parsing":
             pct = (t.pages_done / t.pages_total * 100) if t.pages_total else 5
             txt = f"解析 {t.pages_done}/{t.pages_total} 页" if t.pages_total else "解析中…"
-            kind = "accent"
+            kind = "cyan"
         elif t.phase == "downloading":
             pct = (t.images_done / t.images_total * 100) if t.images_total else 0
             txt = f"下载 {t.images_done}/{t.images_total} 张"
             kind = "ok"
         elif t.phase == "done":
-            pct, txt, kind = 100, f"完成 {t.images_total} 张", "ok"
+            pct, txt, kind = 100, f"完成 {t.images_total} 张", "accent"
         elif t.phase == "error":
-            pct, txt, kind = 0, ("解析失败" if t.error else "失败"), "err"
+            # 失败无进度：进度条整条填红，区别于空的灰色轨道
+            pct, txt, kind = 100, ("解析失败" if t.error else "失败"), "err"
         elif t.phase == "paused":
             pct = (t.images_done / t.images_total * 100) if t.images_total else 0
             if t.images_total:
@@ -1021,16 +1403,18 @@ class App:
                 txt = "已暂停"
             kind = "warn"
         else:
-            pct, txt, kind = 0, "排队中", "muted"
+            # 等待：排队等解析位，或解析完等并发下载位（颜色与解析一致）
+            pct = (t.images_done / t.images_total * 100) if t.images_total else 0
+            txt = f"等待下载 {t.images_done}/{t.images_total} 张" if t.images_total else "等待中"
+            kind = "cyan"
         return max(0.0, min(100.0, pct)), txt, kind
 
     def _row_toggle(self, t: Task, category: str = None):
-        """返回 (操作提示, 图标名: pause / redownload / play)。"""
-        cat = self._category if category is None else category
+        """返回 (操作提示, 图标名: pause / restart / play)。"""
         if t.phase in ("queued", "parsing", "downloading"):
             return "暂停", "pause"
-        if cat == "done" and t.phase == "done":
-            return "重下（重新解析并覆盖图片）", "redownload"
+        if t.phase == "done":
+            return "重新下载", "restart"
         return "启动", "play"
 
     def _row_dict(self, t: Task, category: str = None) -> dict:
@@ -1106,7 +1490,25 @@ class App:
             }
         st["cols"] = list(self.saved_col_widths) if self.saved_col_widths else None
         st["http_port"] = int(http_port or 0)
+        st["page_size"] = self.page_size
         return st
+
+    @staticmethod
+    def _norm_page_size(v) -> int:
+        try:
+            n = int(v)
+        except Exception:
+            return 50
+        return n if n in (20, 50, 100, 200) else 50
+
+    def set_page_size(self, n=50):
+        """设置任务列表每页显示条数并写入 config.json。"""
+        v = self._norm_page_size(n)
+        self.page_size = v
+        with self._state_lock:
+            self.cfg["page_size"] = v
+            save_config(dict(self.cfg))
+        return {"ok": True, "page_size": v}
 
     # ---------------- 输入与任务添加 ----------------
     @staticmethod
@@ -1242,14 +1644,28 @@ class App:
             self._rev += 1
         return {"ok": True}
 
+    def pause_all(self):
+        n = self.engine.pause_all()
+        with self._state_lock:
+            self._status_msg = f"已暂停 {n} 个任务" if n else "没有运行中的任务"
+            self._rev += 1
+        return {"ok": True, "count": n}
+
+    def start_all(self):
+        n = self.engine.start_all()
+        with self._state_lock:
+            self._status_msg = f"已启动 {n} 个未完成任务" if n else "没有未完成的任务"
+            self._rev += 1
+        return {"ok": True, "count": n}
+
     def toggle_task(self, t: Task):
         name = short_title(t.title or short_url(t.url))
         if t.phase in ("queued", "parsing", "downloading"):
             self.engine.pause_task(t)
             self.set_status(f"已暂停: {name}")
-        elif self._category == "done" and t.phase == "done":
+        elif t.phase == "done":
             self.engine.redownload_task(t)
-            self.set_status(f"重下（覆盖）: {name}")
+            self.set_status(f"重新下载: {name}")
         else:
             self.engine.start_task(t)
             self.set_status(f"已启动: {name}")

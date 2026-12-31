@@ -10,7 +10,7 @@
   --text:#1f2937; --muted:#6b7280; --accent:#0d6efd; --accent-h:#0960e0; --pri-fg:#ffffff;
   --btn:#f1f5fa; --btn-h:#e4ecf6; --btn-b:#d8e1ec; --btn-fg:#1f2937;
   --track:#e6ecf4; --sel:#eaf2ff; --side:#f8fafc;
-  --ok:#15803d; --warn:#b45309; --err:#dc3545;
+  --ok:#15803d; --warn:#b45309; --err:#dc3545; --cyan:#0b93a8; --cyan-track:#d3edf2;
   --clip-bg:#e8f1ff; --clip-fg:#0d6efd; --clip-b:#c7d8fb;
   --input-bg:#ffffff; --input-b:#d8e1ec; --focus-ring:rgba(13,110,253,.10);
   --row-hover:#f8fbff; --row-line:#eef2f7; --foot-bg:#fcfdff; --chip-bg:#e9eef5; --chip-on:#d6e5ff;
@@ -24,7 +24,7 @@ html[data-theme="dark"]{
   --text:#e8eef7; --muted:#9aaac2; --accent:#5b9dff; --accent-h:#7cb2ff; --pri-fg:#0b1a30;
   --btn:#2c3a4f; --btn-h:#364761; --btn-b:#44546d; --btn-fg:#dbe6f5;
   --track:#354256; --sel:#2c4266; --side:#202b3b;
-  --ok:#4ade80; --warn:#fbbf24; --err:#f87171;
+  --ok:#4ade80; --warn:#fbbf24; --err:#f87171; --cyan:#2dd4e6; --cyan-track:#1d3e49;
   --clip-bg:#243b5e; --clip-fg:#9dc6ff; --clip-b:#3b5c8a;
   --input-bg:#2a3649; --input-b:#44546d; --focus-ring:rgba(91,157,255,.20);
   --row-hover:#28374c; --row-line:#2b3849; --foot-bg:#1f2a3a; --chip-bg:#2c3a4f; --chip-on:#2c4266;
@@ -61,6 +61,14 @@ body{
 .cat.active{background:var(--sel); color:var(--accent); font-weight:600}
 .cat .n{font-size:11px; color:var(--muted); background:var(--chip-bg); border-radius:9px; padding:1px 7px; min-width:22px; text-align:center}
 .cat.active .n{background:var(--chip-on); color:var(--accent)}
+/* 侧栏底部导航项（设置）：位于分类列表之下，单独容器不参与分类计数 */
+.side-nav{margin-top:2px; padding-top:8px; border-top:1px solid var(--divider); display:flex; flex-direction:column; gap:2px}
+.navitem{display:flex; align-items:center; gap:8px; width:100%; padding:7px 10px; border:none; border-radius:8px;
+  background:transparent; color:var(--text); font-family:inherit; font-size:13px; text-align:left; cursor:pointer;
+  transition:background .12s,color .12s}
+.navitem:hover{background:var(--btn-h)}
+.navitem.active{background:var(--sel); color:var(--accent); font-weight:600}
+.navitem .ico{width:15px; height:15px}
 .clip{margin-top:auto; background:var(--clip-bg); border:1px solid var(--clip-b); border-radius:10px; padding:10px 10px 9px}
 .clip .row1{display:flex; align-items:center; justify-content:space-between; gap:6px}
 .clip .ttl{font-size:12px; font-weight:700; color:var(--clip-fg); white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
@@ -105,12 +113,17 @@ body{
 .newrow{background:var(--card); border:1px solid var(--border); border-radius:10px; padding:10px 12px;
   display:flex; gap:10px; align-items:center; flex:none; box-shadow:0 1px 2px rgba(16,24,40,.04)}
 .newrow .lbl{font-size:12.5px; font-weight:700; color:var(--text); white-space:nowrap; flex:none}
-.newrow textarea{flex:1; min-width:0; resize:none; height:54px; border:1px solid var(--input-b); border-radius:8px;
+.newrow textarea{flex:1; min-width:0; resize:none; height:64px; border:1px solid var(--input-b); border-radius:8px;
   padding:7px 9px; font-family:inherit; font-size:12.5px; color:var(--text); outline:none; background:var(--input-bg);
   line-height:1.45; user-select:text}
 .newrow textarea::placeholder{color:var(--muted)}
 .newrow textarea:focus{border-color:var(--accent); box-shadow:0 0 0 3px var(--focus-ring)}
-.newrow .add{height:36px; flex:none; padding:0 14px; font-size:13px; border-radius:8px}
+/* 右上角操作组：上半「添加任务」占 2/3 高度，下半「全部暂停 / 全部开始」占 1/3，与文本框等高 */
+.newrow .acts{display:flex; flex-direction:column; gap:4px; flex:none; width:156px; height:64px}
+.newrow .add{flex:2 1 0; min-height:0; padding:0 12px; font-size:12.5px; border-radius:7px; justify-content:center; gap:5px}
+.acts2{flex:1 1 0; min-height:0; display:flex; gap:4px}
+.acts2 .btn{flex:1; height:100%; min-height:0; padding:0 2px; gap:3px; font-size:11.5px; border-radius:6px; justify-content:center}
+.acts2 .btn .ico{width:12px; height:12px}
 
 .panel{flex:1; min-height:0; background:var(--card); border:1px solid var(--border); border-radius:10px;
   display:flex; flex-direction:column; overflow:hidden; box-shadow:0 1px 2px rgba(16,24,40,.04); position:relative}
@@ -152,6 +165,9 @@ body.resizing .row:hover{background:transparent}
 .row.k-err .pct{color:var(--err)}
 .row.k-accent .fill{background:var(--accent)}
 .row.k-accent .pct{color:var(--accent)}
+.row.k-cyan .track{background:var(--cyan-track)}
+.row.k-cyan .fill{background:var(--cyan)}
+.row.k-cyan .pct{color:var(--cyan)}
 .row.k-muted .pct{color:var(--muted)}
 .row .cops{display:flex; align-items:center; justify-content:flex-end; gap:4px; padding-right:16px; overflow:visible}
 .op{width:28px; height:28px; border-radius:6px; border:1px solid var(--btn-b); background:var(--btn);
@@ -167,14 +183,28 @@ body.resizing .row:hover{background:transparent}
 
 .foot{height:42px; flex:none; border-top:1px solid var(--divider); display:flex; align-items:center; gap:6px;
   padding:0 10px; background:var(--foot-bg)}
-.foot .st{flex:0 1 auto; min-width:0; max-width:240px; font-size:11.5px; color:var(--muted); white-space:nowrap;
-  overflow:hidden; text-overflow:ellipsis}
-.foot .sp{flex:1; min-width:6px}
+.foot .st{flex:1 1 0; min-width:0; font-size:11.5px; color:var(--muted); white-space:nowrap;
+  overflow:hidden; text-overflow:ellipsis; padding:0 4px; opacity:0; transition:opacity .35s ease}
+.foot .st.on{opacity:1}
+.foot .st.err{color:var(--err); font-weight:600}
 .foot .flbl{font-size:12px; font-weight:700; color:var(--text); white-space:nowrap; flex:none}
 .foot .dirin{flex:0 1 300px; min-width:110px; height:26px; border:1px solid var(--input-b); border-radius:7px;
   background:var(--input-bg); color:var(--text); padding:0 8px; font-family:inherit; font-size:12px; outline:none;
   user-select:text}
 .foot .dirin:focus{border-color:var(--accent); box-shadow:0 0 0 3px var(--focus-ring)}
+.foot .flbl.lite{font-weight:500; font-size:11.5px; color:var(--muted)}
+.foot .pgsize{display:flex; align-items:center; gap:3px; flex:none}
+.foot .fsel{height:24px; padding:0 2px 0 5px; border:1px solid var(--input-b); border-radius:6px;
+  background:var(--input-bg); color:var(--text); font-family:inherit; font-size:11.5px; outline:none; cursor:pointer}
+.foot .fsel:focus{border-color:var(--accent); box-shadow:0 0 0 3px var(--focus-ring)}
+.foot .pager{display:flex; align-items:center; gap:3px; flex:none; margin-left:2px}
+.pgbtn{width:24px; height:24px; padding:0; display:grid; place-items:center; border:1px solid var(--btn-b);
+  background:var(--btn); color:var(--btn-fg); border-radius:6px; cursor:pointer; flex:none; transition:background .12s}
+.pgbtn:hover:not(:disabled){background:var(--btn-h)}
+.pgbtn:disabled{opacity:.38; cursor:default}
+.pgbtn svg{width:12px; height:12px; display:block}
+.pginfo{min-width:34px; text-align:center; font-size:11.5px; color:var(--muted); white-space:nowrap;
+  font-variant-numeric:tabular-nums}
 .dirmenu{position:relative; flex:none}
 .dirmenu .btn{padding:2px 7px; height:26px}
 .pop{position:absolute; bottom:32px; right:0; width:340px; max-height:264px; overflow-y:auto; display:none;
@@ -190,24 +220,23 @@ body.resizing .row:hover{background:transparent}
   color:var(--err); font-size:14px; line-height:1; cursor:pointer; display:grid; place-items:center; padding:0; font-family:inherit}
 .diritem .delx:hover{background:var(--danger-bg); border-color:var(--danger-b); color:var(--err)}
 
-/* ---------------- 弹层 ---------------- */
-.overlay{position:fixed; inset:0; background:var(--overlay-bg); display:none; align-items:center; justify-content:center; z-index:60}
-.overlay.show{display:flex}
-.card{background:var(--card); border-radius:12px; box-shadow:var(--shadow); overflow:hidden;
-  display:flex; flex-direction:column; position:relative}
-.setcard{width:680px; height:520px; max-width:94vw; max-height:92vh}
+/* ---------------- 设置页（右侧内嵌视图） ---------------- */
+.shead{flex:none; height:48px; padding:0 14px; display:flex; align-items:center; gap:18px;
+  border-bottom:1px solid var(--divider); background:var(--card)}
+.shead .vtitle{font-size:14px; font-weight:700; letter-spacing:.2px; flex:none}
+/* Cookie 抓取子层标题栏 */
 .ch{padding:0 16px; height:44px; flex:none; border-bottom:1px solid var(--divider); font-weight:700; font-size:14px;
   display:flex; align-items:center; gap:8px}
 .ch .x{margin-left:auto; cursor:pointer; color:var(--muted); font-size:16px; padding:2px 7px; border-radius:6px; line-height:1}
 .ch .x:hover{color:var(--text); background:var(--btn)}
-.tabs{display:flex; gap:6px; padding:7px 12px; border-bottom:1px solid var(--divider); flex:none}
+.tabs{display:flex; gap:6px}
 .tab{border:1px solid var(--btn-b); background:var(--btn); color:var(--btn-fg); font-family:inherit;
   font-size:12.5px; padding:5px 14px; border-radius:7px; cursor:pointer; transition:background .12s}
 .tab:hover{background:var(--btn-h)}
 .tab.active{background:var(--accent); border-color:var(--accent); color:var(--pri-fg); font-weight:600}
-.sbody{flex:1; min-height:0; display:flex; gap:10px; padding:10px 12px; overflow:hidden}
-.sbody.gbody{flex-direction:column; gap:8px; overflow-y:auto}
-.sleft{width:160px; flex:none; background:var(--card); border:1px solid var(--border); border-radius:8px;
+.sbody{flex:1; min-height:0; display:flex; gap:12px; padding:12px 14px; overflow:hidden}
+.sbody.gbody{flex-direction:column; align-items:flex-start; gap:10px; overflow-y:auto}
+.sleft{width:190px; flex:none; background:var(--card); border:1px solid var(--border); border-radius:8px;
   display:flex; flex-direction:column; overflow:hidden}
 .sleft .lh{font-size:11px; color:var(--muted); padding:8px 10px 4px; flex:none}
 .slist{flex:1; min-height:0; overflow-y:auto; padding:2px 6px}
@@ -217,7 +246,7 @@ body.resizing .row:hover{background:transparent}
 .sitem.active{background:var(--sel); color:var(--accent); font-weight:600}
 .modehint{font-size:11px; color:var(--muted); padding:8px 10px; border-top:1px solid var(--divider); flex:none; line-height:1.4}
 .sright{flex:1; min-width:0; background:var(--card); border:1px solid var(--border); border-radius:8px;
-  padding:12px 14px; display:flex; flex-direction:column; gap:6px; overflow-y:auto}
+  padding:14px 16px; display:flex; flex-direction:column; gap:8px; overflow-y:auto}
 .sitetitle{font-size:14.5px; font-weight:700; margin-bottom:2px; word-break:break-all}
 .fl{font-size:12px; color:var(--muted); margin-top:2px}
 .rowin{display:flex; gap:6px; align-items:center}
@@ -233,7 +262,8 @@ textarea.ck:focus{border-color:var(--accent); box-shadow:0 0 0 3px var(--focus-r
 .ckrow{margin-top:2px; gap:8px}
 .btn.sm2{padding:6px 14px}
 
-.gcard{background:var(--card); border:1px solid var(--border); border-radius:8px; padding:10px 14px; flex:none}
+.gcard{width:100%; max-width:920px; background:var(--card); border:1px solid var(--border); border-radius:8px;
+  padding:11px 16px; flex:none}
 .grow{display:flex; align-items:center; gap:10px}
 .grow > .gtxt{flex:1; min-width:0}
 .grow > .gdesc{flex:1; min-width:0}
@@ -248,8 +278,10 @@ textarea.ck:focus{border-color:var(--accent); box-shadow:0 0 0 3px var(--focus-r
 
 .cfoot{display:flex; justify-content:flex-end; align-items:center; gap:8px; padding:10px 14px;
   border-top:1px solid var(--divider); flex:none; background:var(--card)}
+.savehint{margin-right:auto; font-size:12px; color:var(--ok); opacity:0; transition:opacity .3s ease}
+.savehint.show{opacity:1}
 
-/* Cookie 子弹层（设置卡片内） */
+/* Cookie 子弹层（设置页内） */
 .coverlay{position:absolute; inset:0; background:var(--card); display:none; flex-direction:column; z-index:5}
 .coverlay.show{display:flex}
 .cbody{flex:1; min-height:0; display:flex; flex-direction:column; gap:8px; padding:12px 14px}
@@ -272,6 +304,9 @@ textarea.ckres{flex:1; min-height:0; resize:none; border:1px solid var(--input-b
     </div>
     <div class="side-h">分类</div>
     <div class="cats" id="cats"></div>
+    <div class="side-nav">
+      <button class="navitem" id="btnSettings" type="button" title="设置"></button>
+    </div>
     <div class="clip">
       <div class="row1">
         <div class="ttl" id="clipTitle">● 剪贴板监听中</div>
@@ -283,12 +318,18 @@ textarea.ckres{flex:1; min-height:0; resize:none; border:1px solid var(--input-b
     </div>
   </aside>
 
-  <main class="main">
+  <main class="main" id="taskView">
     <div class="newrow">
       <div class="lbl">新建任务</div>
       <textarea id="input" spellcheck="false" autocomplete="off"
-        placeholder="粘贴图集链接，一行一个，例如 https://www.example.com/album/12345&#10;支持一次粘贴多条；Ctrl+Enter 添加"></textarea>
-      <button class="btn pri add" id="btnAdd"></button>
+        placeholder="粘贴图集链接，一行一个（如 https://example.com/album/1）&#10;支持多条；Ctrl+Enter 添加"></textarea>
+      <div class="acts">
+        <button class="btn pri add" id="btnAdd"></button>
+        <div class="acts2">
+          <button class="btn" id="btnPauseAll" title="暂停所有排队、解析、下载中的任务"></button>
+          <button class="btn" id="btnStartAll" title="启动所有未完成任务（已完成的不动）"></button>
+        </div>
+      </div>
     </div>
 
     <section class="panel">
@@ -303,9 +344,17 @@ textarea.ckres{flex:1; min-height:0; resize:none; border:1px solid var(--input-b
       <div class="rows" id="rows"></div>
       <div class="empty" id="empty">该分类下暂无任务</div>
       <div class="foot">
-        <button class="btn sm gear" id="btnSettings" title="设置"></button>
-        <div class="st" id="status">就绪</div>
-        <div class="sp"></div>
+        <div class="pgsize">
+          <span class="flbl lite">每页</span>
+          <select class="fsel" id="pageSize" title="每页显示的任务数">
+            <option value="20">20</option>
+            <option value="50">50</option>
+            <option value="100">100</option>
+            <option value="200">200</option>
+          </select>
+          <span class="flbl lite">条</span>
+        </div>
+        <div class="st" id="status"></div>
         <div class="flbl">保存目录</div>
         <input class="dirin" id="dirInput" spellcheck="false" autocomplete="off" title="保存目录（回车生效）">
         <div class="dirmenu">
@@ -314,117 +363,122 @@ textarea.ckres{flex:1; min-height:0; resize:none; border:1px solid var(--input-b
         </div>
         <button class="btn sm" id="btnBrowse" title="选择保存目录">浏览</button>
         <button class="btn sm" id="btnOpenDir" title="打开当前保存目录">打开</button>
+        <div class="pager">
+          <button class="pgbtn" id="pgPrev" title="上一页"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5L5.5 8 10 12.5"/></svg></button>
+          <span class="pginfo" id="pgInfo">1 / 1</span>
+          <button class="pgbtn" id="pgNext" title="下一页"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5L10.5 8 6 12.5"/></svg></button>
+        </div>
       </div>
     </section>
   </main>
-</div>
 
-<!-- 设置 -->
-<div class="overlay" id="setOverlay">
-  <div class="card setcard">
-    <div class="ch">设置 <span class="x" id="setClose" title="关闭">×</span></div>
-    <div class="tabs">
-      <button class="tab active" data-tab="site" id="tabSite">站点配置</button>
-      <button class="tab" data-tab="global" id="tabGlobal">全局设置</button>
-    </div>
-
-    <div class="sbody" id="setSitePage">
-      <div class="sleft">
-        <div class="lh">已加载解析器</div>
-        <div class="slist" id="siteList"></div>
-        <div class="modehint" id="modeHint">当前：统一默认路径</div>
-      </div>
-      <div class="sright">
-        <div class="sitetitle" id="siteTitle">—</div>
-        <div class="fl">独立下载路径</div>
-        <div class="rowin">
-          <input id="siteDir" spellcheck="false" autocomplete="off" placeholder="留空则使用默认下载路径">
-          <button class="btn sm" id="siteDirBrowse">浏览</button>
-        </div>
-        <div class="fl">Cookie（可选，本机加密保存）</div>
-        <textarea class="ck" id="siteCookie" spellcheck="false" autocomplete="off" placeholder="name=value; name2=value2"></textarea>
-        <div class="rowin ckrow">
-          <button class="btn pri sm2" id="btnGetCookie">获取 Cookie</button>
-          <span class="hint">打开独立 Edge 窗口登录/刷新后自动抓取（含 HttpOnly）</span>
+  <main class="main" id="settingsView" style="display:none">
+    <section class="panel">
+      <div class="shead">
+        <div class="vtitle">设置</div>
+        <div class="tabs">
+          <button class="tab active" data-tab="site" id="tabSite">站点配置</button>
+          <button class="tab" data-tab="global" id="tabGlobal">全局设置</button>
         </div>
       </div>
-    </div>
 
-    <div class="sbody gbody" id="setGlobalPage" style="display:none">
-      <div class="gcard">
-        <div class="grow">
-          <div class="gtxt"><b>按站点分目录</b>
-            <div class="gdesc">打开后每个解析器使用自己的独立下载路径；关闭则全部使用默认路径</div>
+      <div class="sbody" id="setSitePage">
+            <div class="sleft">
+              <div class="lh">已加载解析器</div>
+              <div class="slist" id="siteList"></div>
+              <div class="modehint" id="modeHint">当前：统一默认路径</div>
+            </div>
+            <div class="sright">
+              <div class="sitetitle" id="siteTitle">—</div>
+              <div class="fl">独立下载路径</div>
+              <div class="rowin">
+                <input id="siteDir" spellcheck="false" autocomplete="off" placeholder="留空则使用默认下载路径">
+                <button class="btn sm" id="siteDirBrowse">浏览</button>
+              </div>
+              <div class="fl">Cookie（可选，本机加密保存）</div>
+              <textarea class="ck" id="siteCookie" spellcheck="false" autocomplete="off" placeholder="name=value; name2=value2"></textarea>
+              <div class="rowin ckrow">
+                <button class="btn pri sm2" id="btnGetCookie">获取 Cookie</button>
+                <span class="hint">打开独立 Edge 窗口登录/刷新后自动抓取（含 HttpOnly）</span>
+              </div>
+            </div>
           </div>
-          <label class="sw"><input type="checkbox" id="swPerDir"><span class="tr"><span class="kn"></span></span></label>
-        </div>
-      </div>
-      <div class="gcard">
-        <div class="gtxt"><b>默认下载路径</b></div>
-        <div class="rowin" style="margin-top:6px">
-          <input id="defDir" spellcheck="false" autocomplete="off">
-          <button class="btn sm" id="defDirBrowse">浏览</button>
-        </div>
-      </div>
-      <div class="gcard">
-        <div class="grow">
-          <div class="gtxt"><b>下载后自动转 WebP</b>
-            <div class="gdesc">静态图片（JPG/PNG/BMP 等）转为 WebP 并删除原图；GIF 动图、APNG 等动图保留原格式</div>
+
+      <div class="sbody gbody" id="setGlobalPage" style="display:none">
+            <div class="gcard">
+              <div class="grow">
+                <div class="gtxt"><b>按站点分目录</b>
+                  <div class="gdesc">打开后每个解析器使用自己的独立下载路径；关闭则全部使用默认路径</div>
+                </div>
+                <label class="sw"><input type="checkbox" id="swPerDir"><span class="tr"><span class="kn"></span></span></label>
+              </div>
+            </div>
+            <div class="gcard">
+              <div class="gtxt"><b>默认下载路径</b></div>
+              <div class="rowin" style="margin-top:6px">
+                <input id="defDir" spellcheck="false" autocomplete="off">
+                <button class="btn sm" id="defDirBrowse">浏览</button>
+              </div>
+            </div>
+            <div class="gcard">
+              <div class="grow">
+                <div class="gtxt"><b>下载后自动转 WebP</b>
+                  <div class="gdesc">静态图片（JPG/PNG/BMP 等）转为 WebP 并删除原图；GIF 动图、APNG 等动图保留原格式</div>
+                </div>
+                <label class="sw"><input type="checkbox" id="swWebp"><span class="tr"><span class="kn"></span></span></label>
+              </div>
+            </div>
+            <div class="gcard">
+              <div class="grow">
+                <span class="glbl">并发解析数</span>
+                <input class="numin" id="inpParse" type="number" min="1" max="16" step="1">
+                <span class="glbl" style="margin-left:10px" title="同时处于下载状态的任务数；其余任务显示「等待中」">并发下载数</span>
+                <input class="numin" id="inpDl" type="number" min="1" max="16" step="1">
+                <span class="glbl" style="margin-left:10px">剪贴板监听</span>
+                <label class="sw"><input type="checkbox" id="swClip"><span class="tr"><span class="kn"></span></span></label>
+              </div>
+            </div>
+            <div class="gcard">
+              <div class="grow">
+                <div class="gdesc">重启后任务默认暂停，需手动点每行「启动」</div>
+                <button class="btn sm" id="btnOpenSites">打开解析器目录</button>
+              </div>
+            </div>
+            <div class="gcard">
+              <div class="grow">
+                <span class="glbl" style="font-weight:700">界面主题</span>
+                <label class="rad"><input type="radio" name="themeR" value="auto">跟随系统</label>
+                <label class="rad"><input type="radio" name="themeR" value="light">亮色</label>
+                <label class="rad"><input type="radio" name="themeR" value="dark">暗色</label>
+                <span class="hint" style="margin-left:auto">保存后立即生效</span>
+              </div>
+            </div>
           </div>
-          <label class="sw"><input type="checkbox" id="swWebp"><span class="tr"><span class="kn"></span></span></label>
-        </div>
-      </div>
-      <div class="gcard">
-        <div class="grow">
-          <span class="glbl">并发解析数</span>
-          <input class="numin" id="inpParse" type="number" min="1" max="16" step="1">
-          <span class="glbl" style="margin-left:10px">并发下载数</span>
-          <input class="numin" id="inpDl" type="number" min="1" max="16" step="1">
-          <span class="glbl" style="margin-left:10px">剪贴板监听</span>
-          <label class="sw"><input type="checkbox" id="swClip"><span class="tr"><span class="kn"></span></span></label>
-        </div>
-      </div>
-      <div class="gcard">
-        <div class="grow">
-          <div class="gdesc">重启后任务默认暂停，需手动点每行「启动」</div>
-          <button class="btn sm" id="btnOpenSites">打开解析器目录</button>
-        </div>
-      </div>
-      <div class="gcard">
-        <div class="grow">
-          <span class="glbl" style="font-weight:700">界面主题</span>
-          <label class="rad"><input type="radio" name="themeR" value="auto">跟随系统</label>
-          <label class="rad"><input type="radio" name="themeR" value="light">亮色</label>
-          <label class="rad"><input type="radio" name="themeR" value="dark">暗色</label>
-          <span class="hint" style="margin-left:auto">保存后立即生效</span>
-        </div>
-      </div>
-    </div>
 
-    <div class="cfoot">
-      <button class="btn" id="setCancel">取消</button>
-      <button class="btn pri" id="setSave">保存</button>
-    </div>
-
-    <!-- Cookie 抓取子弹层 -->
-    <div class="coverlay" id="cookieOverlay">
-      <div class="ch">获取 <span id="ckSid"></span> 的 Cookie <span class="x" id="ckClose" title="关闭">×</span></div>
-      <div class="cbody">
-        <div class="hint2">在打开的 Edge 窗口中登录目标站点，完成后点「刷新并抓取」</div>
-        <div class="rowin">
-          <input id="ckUrl" spellcheck="false" autocomplete="off">
-          <button class="btn sm" id="ckOpen">打开页面</button>
-        </div>
-        <div class="ckstatus kind-muted" id="ckStatus">正在打开 Edge 窗口…</div>
-        <textarea class="ckres" id="ckResult" spellcheck="false" readonly></textarea>
-      </div>
       <div class="cfoot">
-        <button class="btn" id="ckFetch">刷新并抓取</button>
-        <button class="btn pri" id="ckApply">应用并关闭</button>
-        <button class="btn" id="ckCancel">取消</button>
+        <span class="savehint" id="saveHint">已保存</span>
+        <button class="btn pri" id="setSave">保存</button>
       </div>
-    </div>
-  </div>
+
+          <div class="coverlay" id="cookieOverlay">
+            <div class="ch">获取 <span id="ckSid"></span> 的 Cookie <span class="x" id="ckClose" title="关闭">×</span></div>
+            <div class="cbody">
+              <div class="hint2">在打开的 Edge 窗口中登录目标站点，完成后点「刷新并抓取」</div>
+              <div class="rowin">
+                <input id="ckUrl" spellcheck="false" autocomplete="off">
+                <button class="btn sm" id="ckOpen">打开页面</button>
+              </div>
+              <div class="ckstatus kind-muted" id="ckStatus">正在打开 Edge 窗口…</div>
+              <textarea class="ckres" id="ckResult" spellcheck="false" readonly></textarea>
+            </div>
+            <div class="cfoot">
+              <button class="btn" id="ckFetch">刷新并抓取</button>
+              <button class="btn pri" id="ckApply">应用并关闭</button>
+              <button class="btn" id="ckCancel">取消</button>
+            </div>
+          </div>
+    </section>
+  </main>
 </div>
 
 <script>
@@ -437,6 +491,7 @@ const ICON_URI = {
   start: 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iNTEyIiBoZWlnaHQ9IjUxMiIgdmlld0JveD0iMCAwIDUxMiA1MTIiIGZpbGw9Im5vbmUiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+CjxnIGNsaXAtcGF0aD0idXJsKCNjbGlwMF8xXzI0NykiPgo8Y2lyY2xlIGN4PSIyNTYiIGN5PSIyNTYiIHI9IjI0MCIgc3Ryb2tlPSIjMEQ2RUZEIiBzdHJva2Utd2lkdGg9IjMyIi8+CjxwYXRoIGQ9Ik0zOTYuMzMzIDIzOC4zNDZDNDA5LjY2NyAyNDYuMDQ0IDQwOS42NjcgMjY1LjI4OSAzOTYuMzMzIDI3Mi45ODdMMjAwLjMzMyAzODYuMTQ4QzE4NyAzOTMuODQ2IDE3MC4zMzMgMzg0LjIyMyAxNzAuMzMzIDM2OC44MjdMMTcwLjMzMyAxNDIuNTA2QzE3MC4zMzMgMTI3LjExIDE4NyAxMTcuNDg4IDIwMC4zMzMgMTI1LjE4NkwzOTYuMzMzIDIzOC4zNDZaIiBmaWxsPSIjMEQ2RUZEIi8+CjwvZz4KPGRlZnM+CjxjbGlwUGF0aCBpZD0iY2xpcDBfMV8yNDciPgo8cmVjdCB3aWR0aD0iNTEyIiBoZWlnaHQ9IjUxMiIgZmlsbD0id2hpdGUiLz4KPC9jbGlwUGF0aD4KPC9kZWZzPgo8L3N2Zz4K',
   pause: 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iNTEyIiBoZWlnaHQ9IjUxMiIgdmlld0JveD0iMCAwIDUxMiA1MTIiIGZpbGw9Im5vbmUiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+CjxnIGNsaXAtcGF0aD0idXJsKCNjbGlwMF8xXzI1MCkiPgo8Y2lyY2xlIGN4PSIyNTYiIGN5PSIyNTYiIHI9IjI0MCIgc3Ryb2tlPSIjMEQ2RUZEIiBzdHJva2Utd2lkdGg9IjMyIi8+CjxyZWN0IHg9IjI5NyIgeT0iMzU5LjgiIHdpZHRoPSIyMDQuOCIgaGVpZ2h0PSI0OCIgcng9IjIwIiB0cmFuc2Zvcm09InJvdGF0ZSgtOTAgMjk3IDM1OS44KSIgZmlsbD0iIzBENkVGRCIvPgo8cmVjdCB4PSIxNjciIHk9IjM1Ni44IiB3aWR0aD0iMjA0LjgiIGhlaWdodD0iNDgiIHJ4PSIyMCIgdHJhbnNmb3JtPSJyb3RhdGUoLTkwIDE2NyAzNTYuOCkiIGZpbGw9IiMwRDZFRkQiLz4KPC9nPgo8ZGVmcz4KPGNsaXBQYXRoIGlkPSJjbGlwMF8xXzI1MCI+CjxyZWN0IHdpZHRoPSI1MTIiIGhlaWdodD0iNTEyIiBmaWxsPSJ3aGl0ZSIvPgo8L2NsaXBQYXRoPgo8L2RlZnM+Cjwvc3ZnPgo=',
   download: 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iNTEyIiBoZWlnaHQ9IjUxMiIgdmlld0JveD0iMCAwIDUxMiA1MTIiIGZpbGw9Im5vbmUiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+CjxnIGNsaXAtcGF0aD0idXJsKCNjbGlwMF8xXzIxOSkiPgo8Y2lyY2xlIGN4PSIyNTYiIGN5PSIyNTYiIHI9IjI0MCIgc3Ryb2tlPSIjMEQ2RUZEIiBzdHJva2Utd2lkdGg9IjMyIi8+CjxyZWN0IHg9IjE3MC4yNjUiIHk9IjIyMy41NTgiIHdpZHRoPSIxNjkiIGhlaWdodD0iNDgiIHJ4PSIyMCIgdHJhbnNmb3JtPSJyb3RhdGUoNDUgMTcwLjI2NSAyMjMuNTU4KSIgZmlsbD0iIzBENkVGRCIvPgo8cmVjdCB4PSIzNzYiIHk9IjI1Ni44MjMiIHdpZHRoPSIxNjkiIGhlaWdodD0iNDgiIHJ4PSIyMCIgdHJhbnNmb3JtPSJyb3RhdGUoMTM1IDM3NiAyNTYuODIzKSIgZmlsbD0iIzBENkVGRCIvPgo8cmVjdCB4PSIyMzIuMzI0IiB5PSIxMzMuNTU4IiB3aWR0aD0iNDgiIGhlaWdodD0iMTgwIiByeD0iMjAiIGZpbGw9IiMwRDZFRkQiLz4KPC9nPgo8ZGVmcz4KPGNsaXBQYXRoIGlkPSJjbGlwMF8xXzIxOSI+CjxyZWN0IHdpZHRoPSI1MTIiIGhlaWdodD0iNTEyIiBmaWxsPSJ3aGl0ZSIvPgo8L2NsaXBQYXRoPgo8L2RlZnM+Cjwvc3ZnPgo=',
+  restart: 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iNTEyIiBoZWlnaHQ9IjUxMiIgdmlld0JveD0iMCAwIDUxMiA1MTIiIGZpbGw9Im5vbmUiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+DQo8Y2lyY2xlIGN4PSIyNTYiIGN5PSIyNTYiIHI9IjI0MCIgc3Ryb2tlPSIjMEQ2RUZEIiBzdHJva2Utd2lkdGg9IjMyIi8+DQo8cGF0aCBkPSJNMzY0LjMgMjM2LjkgQTExMCAxMTAgMCAxIDEgMjkzLjYgMTUyLjYiIHN0cm9rZT0iIzBENkVGRCIgc3Ryb2tlLXdpZHRoPSI0OCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBmaWxsPSJub25lIi8+PHBhdGggZD0iTTI3NC41IDIwNS4zIEwzODAuMSAxODQuMSBMMzEyLjggMTAwLjAgWiIgZmlsbD0iIzBENkVGRCIgc3Ryb2tlPSIjMEQ2RUZEIiBzdHJva2Utd2lkdGg9IjEwIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+DQo8L3N2Zz4NCg==',
   del: 'data:image/svg+xml;base64,PHN2ZyB2ZXJzaW9uPSIxLjEiIGlkPSLlm77lsYJfMSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIiB4bWxuczp4bGluaz0iaHR0cDovL3d3dy53My5vcmcvMTk5OS94bGluayIgeD0iMHB4IiB5PSIwcHgiCgkgdmlld0JveD0iMCAwIDUxMiA1MTIiIHN0eWxlPSJlbmFibGUtYmFja2dyb3VuZDpuZXcgMCAwIDUxMiA1MTI7IiB4bWw6c3BhY2U9InByZXNlcnZlIj4KPHN0eWxlIHR5cGU9InRleHQvY3NzIj4KCS5zdDB7Y2xpcC1wYXRoOnVybCgjU1ZHSURfMDAwMDAxNTY1ODkxODgzNzQ2NDQxMzU3NTAwMDAwMDU2ODUwOTE3NzIyOTgzMjE1NzBfKTt9Cgkuc3Qxe2ZpbGw6I0RDMzU0NTt9Cgkuc3Qye2ZpbGw6bm9uZTtzdHJva2U6I0RDMzU0NTtzdHJva2Utd2lkdGg6MzI7fQo8L3N0eWxlPgo8Zz4KCTxnPgoJCTxwYXRoIGNsYXNzPSJzdDEiIGQ9Ik0xNjIuNCwzMTVsMTUzLjMtMTUyLjJjNy44LTcuOCwyMC41LTcuNywyOC4zLDAuMWw1LjYsNS43YzcuOCw3LjgsNy43LDIwLjUtMC4xLDI4LjNMMTk2LjMsMzQ5LjEKCQkJYy03LjgsNy44LTIwLjUsNy43LTI4LjMtMC4xbC01LjYtNS43QzE1NC42LDMzNS41LDE1NC42LDMyMi44LDE2Mi40LDMxNXoiLz4KCQk8cGF0aCBjbGFzcz0ic3QxIiBkPSJNMzE1LDM0OS42TDE2Mi45LDE5Ni4zYy03LjgtNy44LTcuNy0yMC41LDAuMS0yOC4zbDUuNy01LjZjNy44LTcuOCwyMC41LTcuNywyOC4zLDAuMWwxNTIuMiwxNTMuMwoJCQljNy44LDcuOCw3LjcsMjAuNS0wLjEsMjguM2wtNS43LDUuNkMzMzUuNSwzNTcuNCwzMjIuOCwzNTcuNCwzMTUsMzQ5LjZ6Ii8+CgkJPGNpcmNsZSBjbGFzcz0ic3QyIiBjeD0iMjU2IiBjeT0iMjU2IiByPSIyNDAiLz4KCTwvZz4KPC9nPgo8L3N2Zz4K',
   settings: 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHhtbG5zOnhsaW5rPSJodHRwOi8vd3d3LnczLm9yZy8xOTk5L3hsaW5rIiB3aWR0aD0iMjQiIGhlaWdodD0iMjQiIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0iY3VycmVudENvbG9yIj48bWV0YWRhdGE+TUlUIExpY2Vuc2UKCkNvcHlyaWdodCAoYykgMjAyNiB3aXRoIGljb25zIGNvbnRyaWJ1dG9ycwoKUGVybWlzc2lvbiBpcyBoZXJlYnkgZ3JhbnRlZCwgZnJlZSBvZiBjaGFyZ2UsIHRvIGFueSBwZXJzb24gb2J0YWluaW5nIGEgY29weQpvZiB0aGlzIHNvZnR3YXJlIGFuZCBhc3NvY2lhdGVkIGRvY3VtZW50YXRpb24gZmlsZXMgKHRoZSAmcXVvdDtTb2Z0d2FyZSZxdW90OyksIHRvIGRlYWwKaW4gdGhlIFNvZnR3YXJlIHdpdGhvdXQgcmVzdHJpY3Rpb24sIGluY2x1ZGluZyB3aXRob3V0IGxpbWl0YXRpb24gdGhlIHJpZ2h0cwp0byB1c2UsIGNvcHksIG1vZGlmeSwgbWVyZ2UsIHB1Ymxpc2gsIGRpc3RyaWJ1dGUsIHN1YmxpY2Vuc2UsIGFuZC9vciBzZWxsCmNvcGllcyBvZiB0aGUgU29mdHdhcmUsIGFuZCB0byBwZXJtaXQgcGVyc29ucyB0byB3aG9tIHRoZSBTb2Z0d2FyZSBpcwpmdXJuaXNoZWQgdG8gZG8gc28sIHN1YmplY3QgdG8gdGhlIGZvbGxvd2luZyBjb25kaXRpb25zOgoKVGhlIGFib3ZlIGNvcHlyaWdodCBub3RpY2UgYW5kIHRoaXMgcGVybWlzc2lvbiBub3RpY2Ugc2hhbGwgYmUgaW5jbHVkZWQgaW4gYWxsCmNvcGllcyBvciBzdWJzdGFudGlhbCBwb3J0aW9ucyBvZiB0aGUgU29mdHdhcmUuCgpUSEUgU09GVFdBUkUgSVMgUFJPVklERUQgJnF1b3Q7QVMgSVMmcXVvdDssIFdJVEhPVVQgV0FSUkFOVFkgT0YgQU5ZIEtJTkQsIEVYUFJFU1MgT1IKSU1QTElFRCwgSU5DTFVESU5HIEJVVCBOT1QgTElNSVRFRCBUTyBUSEUgV0FSUkFOVElFUyBPRiBNRVJDSEFOVEFCSUxJVFksCkZJVE5FU1MgRk9SIEEgUEFSVElDVUxBUiBQVVJQT1NFIEFORCBOT05JTkZSSU5HRU1FTlQuIElOIE5PIEVWRU5UIFNIQUxMIFRIRQpBVVRIT1JTIE9SIENPUFlSSUdIVCBIT0xERVJTIEJFIExJQUJMRSBGT1IgQU5ZIENMQUlNLCBEQU1BR0VTIE9SIE9USEVSCkxJQUJJTElUWSwgV0hFVEhFUiBJTiBBTiBBQ1RJT04gT0YgQ09OVFJBQ1QsIFRPUlQgT1IgT1RIRVJXSVNFLCBBUklTSU5HIEZST00sCk9VVCBPRiBPUiBJTiBDT05ORUNUSU9OIFdJVEggVEhFIFNPRlRXQVJFIE9SIFRIRSBVU0UgT1IgT1RIRVIgREVBTElOR1MgSU4gVEhFClNPRlRXQVJFLgo8L21ldGFkYXRhPjxwYXRoIGZpbGw9IiMyYTZiYzIiIGQ9Ik0xMiAyYTIgMiAwIDAgMSAyIDJ2MmEyIDIgMCAwIDEtMiAyYTIgMiAwIDAgMS0yLTJWNGEyIDIgMCAwIDEgMi0ybTcuMDcgMi45M2EyIDIgMCAwIDEgMCAyLjgzbC0xLjQxIDEuNDFhMiAyIDAgMCAxLTIuODMgMGEyIDIgMCAwIDEgMC0yLjgzbDEuNDEtMS40MWEyIDIgMCAwIDEgMi44MyAwTTIyIDEyYTIgMiAwIDAgMS0yIDJoLTJhMiAyIDAgMCAxLTItMmEyIDIgMCAwIDEgMi0yaDJhMiAyIDAgMCAxIDIgMm0tMi45MyA3LjA3YTIgMiAwIDAgMS0yLjgzIDBsLTEuNDEtMS40MWEyIDIgMCAwIDEgMC0yLjgzYTIgMiAwIDAgMSAyLjgzIDBsMS40MSAxLjQxYTIgMiAwIDAgMSAwIDIuODNNMTIgMjJhMiAyIDAgMCAxLTItMnYtMmEyIDIgMCAwIDEgMi0yYTIgMiAwIDAgMSAyIDJ2MmEyIDIgMCAwIDEtMiAybS03LjA3LTIuOTNhMiAyIDAgMCAxIDAtMi44M2wxLjQxLTEuNDFhMiAyIDAgMCAxIDIuODMgMGEyIDIgMCAwIDEgMCAyLjgzbC0xLjQxIDEuNDFhMiAyIDAgMCAxLTIuODMgME0yIDEyYTIgMiAwIDAgMSAyLTJoMmEyIDIgMCAwIDEgMiAyYTIgMiAwIDAgMS0yIDJINGEyIDIgMCAwIDEtMi0ybTIuOTMtNy4wN2EyIDIgMCAwIDEgMi44MyAwbDEuNDEgMS40MWEyIDIgMCAwIDEgMCAyLjgzYTIgMiAwIDAgMS0yLjgzIDBMNC45MyA3Ljc2YTIgMiAwIDAgMSAwLTIuODNNNC41IDEyYTcuNSA3LjUgMCAwIDEgMTUgMGE3LjUgNy41IDAgMCAxLTE1IDAiIGNsYXNzPSJ3bS1rIi8+PHBhdGggZmlsbD0iI2YyYjMzZCIgZD0iTTggMTJhNCA0IDAgMCAxIDggMGE0IDQgMCAwIDEtOCAwIiBjbGFzcz0id20tYSIvPjxwYXRoIGZpbGw9IiMxNTE1MTUiIGQ9Ik0xMC4yNSAxMmExLjc1IDEuNzUgMCAwIDEgMy41IDBhMS43NSAxLjc1IDAgMCAxLTMuNSAwIiBjbGFzcz0id20tYSIvPjwvc3ZnPg==',
   add: 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iNTEyIiBoZWlnaHQ9IjUxMiIgdmlld0JveD0iMCAwIDUxMiA1MTIiIGZpbGw9Im5vbmUiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+CjxnIGNsaXAtcGF0aD0idXJsKCNjbGlwMF8xXzI2MCkiPgo8cmVjdCB4PSIxMjgiIHk9IjIzMiIgd2lkdGg9IjI1NiIgaGVpZ2h0PSI0OCIgcng9IjIwIiBmaWxsPSIjMEQ2RUZEIi8+CjxyZWN0IHg9IjIzMiIgeT0iMzg0IiB3aWR0aD0iMjU2IiBoZWlnaHQ9IjQ4IiByeD0iMjAiIHRyYW5zZm9ybT0icm90YXRlKC05MCAyMzIgMzg0KSIgZmlsbD0iIzBENkVGRCIvPgo8Y2lyY2xlIGN4PSIyNTYiIGN5PSIyNTYiIHI9IjI0MCIgc3Ryb2tlPSIjMEQ2RUZEIiBzdHJva2Utd2lkdGg9IjMyIi8+CjwvZz4KPGRlZnM+CjxjbGlwUGF0aCBpZD0iY2xpcDBfMV8yNjAiPgo8cmVjdCB3aWR0aD0iNTEyIiBoZWlnaHQ9IjUxMiIgZmlsbD0id2hpdGUiLz4KPC9jbGlwUGF0aD4KPC9kZWZzPgo8L3N2Zz4K',
@@ -447,10 +502,10 @@ function maskIco(uri){
 const ICONS = {
   play: '<img class="ico" alt="" src="' + ICON_URI.start + '">',
   pause: '<img class="ico" alt="" src="' + ICON_URI.pause + '">',
-  redownload: '<img class="ico" alt="" src="' + ICON_URI.download + '">',
+  restart: '<img class="ico" alt="" src="' + ICON_URI.restart + '">',
   del: '<img class="ico" alt="" src="' + ICON_URI.del + '">',
   open: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M2 4.6c0-.6.4-1 1-1h3l1.4 1.5H13c.6 0 1 .4 1 1v5.8c0 .6-.4 1-1 1H3c-.6 0-1-.4-1-1z"/></svg>',
-  gear: '<img class="ico" alt="" src="' + ICON_URI.settings + '">',
+  gear: maskIco(ICON_URI.settings),
   plus: maskIco(ICON_URI.add)
 };
 
@@ -467,8 +522,11 @@ const $ = id => document.getElementById(id);
 const rowsEl = $('rows'), headWrap = $('headWrap'), headEl = $('head'), emptyEl = $('empty');
 const catsEl = $('cats'), clipSw = $('clipSw'), clipTitle = $('clipTitle'), clipDet = $('clipDet');
 const inputEl = $('input'), btnAdd = $('btnAdd'), btnSettings = $('btnSettings');
+const btnPauseAll = $('btnPauseAll'), btnStartAll = $('btnStartAll');
 const statusEl = $('status'), dirInput = $('dirInput'), dirPop = $('dirPop');
-const setOverlay = $('setOverlay'), cookieOverlay = $('cookieOverlay');
+const pageSizeSel = $('pageSize'), pgPrev = $('pgPrev'), pgNext = $('pgNext'), pgInfo = $('pgInfo');
+const taskView = $('taskView'), settingsView = $('settingsView');
+const cookieOverlay = $('cookieOverlay');
 const siteListEl = $('siteList');
 
 const ST = {
@@ -476,7 +534,8 @@ const ST = {
   tasks: [],
   cats: INIT.cats || {},
   category: INIT.category || 'all',
-  status: INIT.status || '就绪',
+  view: 'tasks',
+  status: '',
   clip: INIT.clip || {on:true, title:'', detail:''},
   cookie: INIT.cookie || {status:'', kind:'muted', header:''},
   save_dir: INIT.save_dir || '',
@@ -484,6 +543,8 @@ const ST = {
   theme_mode: INIT.theme_mode || 'auto',
   theme: INIT.theme || 'light',
   cols: (INIT.cols && INIT.cols.length === 3) ? INIT.cols.slice() : null,
+  page: 1,
+  page_size: [20, 50, 100, 200].includes(INIT.page_size) ? INIT.page_size : 50,
   catsKey: ''
 };
 
@@ -504,7 +565,7 @@ function shortDir(d, n){
 function kindCls(k){ return 'k-' + (k || 'muted'); }
 function iconOf(name){
   if (name === 'pause') return ICONS.pause;
-  if (name === 'redownload') return ICONS.redownload;
+  if (name === 'restart') return ICONS.restart;
   return ICONS.play;
 }
 function normKey(u){ return String(u || '').trim().replace(/\/+$/, '').toLowerCase(); }
@@ -588,16 +649,33 @@ function applyTheme(theme){
   else if (mq.addListener) mq.addListener(handler);
 })();
 
-/* ---------------- 分类 ---------------- */
+/* ---------------- 分类 / 视图切换 ---------------- */
 function renderCats(){
+  const inSet = ST.view === 'settings';
   catsEl.innerHTML = CATS.map(c =>
-    `<div class="cat${c.key === ST.category ? ' active' : ''}" data-k="${c.key}">` +
+    `<div class="cat${!inSet && c.key === ST.category ? ' active' : ''}" data-k="${c.key}">` +
     `<span>${c.label}</span><span class="n">${ST.cats[c.key] || 0}</span></div>`).join('');
+}
+/* 右侧视图：「分类任务」与「设置」二选一，菜单项高亮互斥 */
+function showView(v){
+  ST.view = (v === 'settings') ? 'settings' : 'tasks';
+  const isSet = ST.view === 'settings';
+  taskView.style.display = isSet ? 'none' : '';
+  settingsView.style.display = isSet ? 'flex' : 'none';
+  btnSettings.classList.toggle('active', isSet);
+  renderCats();
+}
+/* 离开设置页回任务列表（丢弃未保存的修改；Cookie 子层仍开着则一并关闭） */
+async function leaveSettings(){
+  if (cookieOverlay.classList.contains('show')){ try { await closeCookie(); } catch (err) {} }
+  SD = null;
+  showView('tasks');
 }
 catsEl.addEventListener('click', e => {
   const c = e.target.closest('.cat');
   if (!c) return;
   const key = c.dataset.k;
+  if (ST.view === 'settings'){ leaveSettings(); }
   catsEl.querySelectorAll('.cat').forEach(x => x.classList.toggle('active', x === c));
   callApi('set_category', [key]).catch(() => {});
 });
@@ -652,15 +730,56 @@ function updateRowEl(el, t){
 function updateEmpty(){
   emptyEl.style.display = ST.tasks.length ? 'none' : 'flex';
 }
+/* ---------------- 分页 ---------------- */
+function pageCount(){
+  const size = Math.max(1, ST.page_size || 50);
+  return Math.max(1, Math.ceil(ST.tasks.length / size));
+}
+function clampPage(){
+  const pc = pageCount();
+  if (!Number.isFinite(ST.page) || ST.page < 1) ST.page = 1;
+  if (ST.page > pc) ST.page = pc;
+}
+function pageTasks(){
+  const size = Math.max(1, ST.page_size || 50);
+  const start = (ST.page - 1) * size;
+  return ST.tasks.slice(start, start + size);
+}
+function renderPager(){
+  clampPage();
+  const pc = pageCount();
+  pgInfo.textContent = ST.page + ' / ' + pc;
+  pgInfo.title = `第 ${ST.page} 页，共 ${pc} 页，${ST.tasks.length} 条任务`;
+  pgPrev.disabled = ST.page <= 1;
+  pgNext.disabled = ST.page >= pc;
+}
+function gotoPage(p){
+  const pc = pageCount();
+  p = Math.max(1, Math.min(pc, p));
+  if (p === ST.page) return;
+  ST.page = p;
+  renderRows(true);
+}
 function renderRows(resetScroll){
+  clampPage();
   const prevTop = resetScroll ? 0 : rowsEl.scrollTop;
   rowsEl.innerHTML = '';
   const frag = document.createDocumentFragment();
-  for (const t of ST.tasks) frag.appendChild(mkRow(t));
+  for (const t of pageTasks()) frag.appendChild(mkRow(t));
   rowsEl.appendChild(frag);
   rowsEl.scrollTop = prevTop;
   updateEmpty();
+  renderPager();
 }
+pageSizeSel.addEventListener('change', () => {
+  const v = parseInt(pageSizeSel.value, 10);
+  ST.page_size = [20, 50, 100, 200].includes(v) ? v : 50;
+  ST.page = 1;
+  renderRows(true);
+  callApi('set_page_size', [ST.page_size]).catch(() => {});
+});
+pgPrev.addEventListener('click', () => gotoPage(ST.page - 1));
+pgNext.addEventListener('click', () => gotoPage(ST.page + 1));
 rowsEl.addEventListener('click', e => {
   const btn = e.target.closest('.op');
   if (!btn) return;
@@ -668,6 +787,8 @@ rowsEl.addEventListener('click', e => {
   if (!row) return;
   callApi('task_action', [row.dataset.id, btn.dataset.a]).catch(() => {});
 });
+btnPauseAll.addEventListener('click', () => { callApi('pause_all', []).catch(() => {}); });
+btnStartAll.addEventListener('click', () => { callApi('start_all', []).catch(() => {}); });
 rowsEl.addEventListener('scroll', () => { headWrap.scrollLeft = rowsEl.scrollLeft; });
 
 /* ---------------- 列宽（拖拽表头分隔条） ---------------- */
@@ -679,7 +800,8 @@ let _lastTableW = -1;
 function applyCols(){
   const root = document.documentElement;
   const W = rowsEl.clientWidth || 0;
-  const total = W > 0 ? W : 720;
+  if (!W) return;               // 任务视图隐藏（设置页）时宽度为 0，跳过避免写入无效列宽
+  const total = W;
   const avail = Math.max(COL_MIN * 3, total - OPS_W);
   let w;
   if (ST.cols && ST.cols.length === 3){
@@ -752,10 +874,32 @@ headWrap.addEventListener('wheel', e => {
 }, {passive: true});
 
 /* ---------------- 状态栏 / 保存目录 ---------------- */
+/* 成功类提示 3 秒后淡出，错误类常驻；同一消息不因轮询重复弹出 */
+let statusSeen = null, statusTimer = null;
+function statusIsErr(s){ return /✘|失败|错误|无法|找不到|异常/.test(s); }
 function applyStatus(s){
+  s = (s == null) ? '' : String(s);
+  if (s === statusSeen) return;
+  statusSeen = s;
+  if (statusTimer){ clearTimeout(statusTimer); statusTimer = null; }
+  if (!s || s === '就绪'){
+    ST.status = '';
+    statusEl.textContent = '';
+    statusEl.title = '';
+    statusEl.className = 'st';
+    return;
+  }
   ST.status = s;
   statusEl.textContent = s;
   statusEl.title = s;
+  const err = statusIsErr(s);
+  statusEl.className = 'st on' + (err ? ' err' : '');
+  if (!err){
+    statusTimer = setTimeout(() => {
+      statusEl.classList.remove('on');
+      statusTimer = setTimeout(() => { statusEl.textContent = ''; statusTimer = null; }, 400);
+    }, 3000);
+  }
 }
 function applySaveDir(d){
   if (typeof d !== 'string') return;
@@ -904,8 +1048,17 @@ function selectSite(sid){
   $('siteCookie').value = SD.cookies[sid] || '';
   updateModeHint();
 }
+let saveHintTimer = null;
+function flashSaveHint(text){
+  const el = $('saveHint');
+  el.textContent = text || '已保存';
+  el.classList.add('show');
+  if (saveHintTimer) clearTimeout(saveHintTimer);
+  saveHintTimer = setTimeout(() => { el.classList.remove('show'); saveHintTimer = null; }, 2000);
+}
 async function openSettings(){
   if (!canCall()) return;
+  if (cookieOverlay.classList.contains('show')){ try { await closeCookie(); } catch (err) {} }
   let s = null;
   try { s = await callApi('get_settings', []); } catch (err) { s = null; }
   if (!s) return;
@@ -932,13 +1085,8 @@ async function openSettings(){
   }
   updateModeHint();
   showTab('site');
-  cookieOverlay.classList.remove('show');
-  setOverlay.classList.add('show');
-}
-async function closeSettings(){
-  if (cookieOverlay.classList.contains('show')) await closeCookie();
-  setOverlay.classList.remove('show');
-  SD = null;
+  $('saveHint').classList.remove('show');
+  showView('settings');   // 右侧切到内嵌设置页，菜单项同步高亮
 }
 async function saveSettings(){
   if (!SD) return;
@@ -959,16 +1107,13 @@ async function saveSettings(){
   let r = null;
   try { r = await callApi('save_settings', [payload]); } catch (err) { r = {ok: false, msg: String(err)}; }
   if (r && r.ok){
-    await closeSettings();
+    flashSaveHint('已保存');   // 保存后留在设置页
   } else {
     window.alert('保存设置失败：' + ((r && r.msg) || '未知错误'));
   }
 }
 $('btnSettings').addEventListener('click', openSettings);
 $('setSave').addEventListener('click', saveSettings);
-$('setCancel').addEventListener('click', closeSettings);
-$('setClose').addEventListener('click', closeSettings);
-setOverlay.addEventListener('mousedown', e => { if (e.target === setOverlay) closeSettings(); });
 
 $('siteDirBrowse').addEventListener('click', async () => {
   if (!canCall()) return;
@@ -1047,11 +1192,11 @@ function applyCookie(c){
   if (typeof c.header === 'string' && c.header !== $('ckResult').value) $('ckResult').value = c.header;
 }
 
-/* ---------------- 键盘：Esc 关闭弹层 ---------------- */
+/* ---------------- 键盘：Esc 关闭子层 / 退出设置页 ---------------- */
 document.addEventListener('keydown', e => {
   if (e.key !== 'Escape') return;
   if (cookieOverlay.classList.contains('show')){ closeCookie(); return; }
-  if (setOverlay.classList.contains('show')){ closeSettings(); return; }
+  if (ST.view === 'settings'){ leaveSettings(); return; }
   hideDirPop();
 });
 
@@ -1078,6 +1223,7 @@ function applyState(s){
   if (Array.isArray(s.input_add) && s.input_add.length) appendToInput(s.input_add);
   if (s.full){
     ST.tasks = Array.isArray(s.tasks) ? s.tasks : [];
+    if (catChanged) ST.page = 1;
     renderRows(catChanged);
   } else if (Array.isArray(s.tasks) && s.tasks.length){
     for (const t of s.tasks){
@@ -1087,6 +1233,7 @@ function applyState(s){
       if (el) updateRowEl(el, t);
     }
     updateEmpty();
+    renderPager();
   }
 }
 
@@ -1127,12 +1274,15 @@ window.addEventListener('pywebviewready', startPolling);
 (function firstPaint(){
   btnSettings.innerHTML = ICONS.gear + '设置';
   btnAdd.innerHTML = ICONS.plus + '添加任务';
+  btnPauseAll.innerHTML = ICONS.pause + '全部暂停';
+  btnStartAll.innerHTML = ICONS.play + '全部开始';
   ST.tasks = Array.isArray(INIT.tasks) ? INIT.tasks : [];
+  pageSizeSel.value = String(ST.page_size);
   applyTheme(INIT.theme || 'light');
   ST.catsKey = JSON.stringify(ST.cats) + '|' + (INIT.category || '');
   renderCats();
   renderRows(true);
-  applyStatus(INIT.status || '就绪');
+  applyStatus(INIT.status || '');
   applyClip(INIT.clip || null);
   ST.save_dir = '__unset__';
   applySaveDir(INIT.save_dir || '');

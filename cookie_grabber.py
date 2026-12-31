@@ -154,6 +154,7 @@ class CookieGrabber:
             try:
                 subprocess.run(["taskkill", "/T", "/F", "/PID", str(self.proc.pid)],
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                                timeout=6)
             except Exception:
                 try:

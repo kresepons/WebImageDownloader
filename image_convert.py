@@ -9,12 +9,15 @@
 - 读取或转换失败时保留原文件，不影响下载结果。
 """
 
+import io
 import os
 
 from PIL import Image
 
 WEBP_QUALITY = 90
-WEBP_METHOD = 4
+# libwebp 编码强度：method 4 对 5800 万像素大图要 ~22s，method 2 仅 ~3s，
+# 输出体积只大约 4%；method 0/1 在超大图上会报 encoding error 6，故用 2。
+WEBP_METHOD = 2
 
 
 def is_animated_image(im) -> bool:
@@ -26,6 +29,43 @@ def is_animated_image(im) -> bool:
     except Exception:
         # 帧数无法判断时按动图保守处理，避免把动图压成单帧
         return True
+
+
+def _encode_webp(data: bytes, quality: int, method: int):
+    """把图片字节编码为 WebP 字节；动图或任何失败返回 None。"""
+    try:
+        with Image.open(io.BytesIO(data)) as im:
+            if is_animated_image(im):
+                return None
+            im.load()
+            if im.mode in ("RGB", "RGBA"):
+                src = im
+            elif im.mode == "P" and "transparency" in im.info:
+                src = im.convert("RGBA")
+            elif im.mode == "LA":
+                src = im.convert("RGBA")
+            else:
+                src = im.convert("RGB")
+            kw = {"format": "WEBP", "quality": int(quality), "method": int(method)}
+            icc = im.info.get("icc_profile")
+            if icc:
+                kw["icc_profile"] = icc
+            buf = io.BytesIO()
+            src.save(buf, **kw)
+            return buf.getvalue()
+    except Exception:
+        return None
+
+
+def to_webp_bytes(data: bytes, quality: int = WEBP_QUALITY,
+                  method: int = WEBP_METHOD):
+    """内存中的图片字节直转 WebP：成功返回 webp 字节，动图/失败返回 None。
+
+    供下载器在写盘前调用，省去“先落原图再读回转码”的磁盘往返。
+    """
+    if not data:
+        return None
+    return _encode_webp(data, quality, method)
 
 
 def convert_to_webp(path: str, quality: int = WEBP_QUALITY,
@@ -41,23 +81,13 @@ def convert_to_webp(path: str, quality: int = WEBP_QUALITY,
     out = os.path.splitext(path)[0] + ".webp"
     tmp = out + ".part"
     try:
-        with Image.open(path) as im:
-            if is_animated_image(im):
-                return path
-            im.load()
-            if im.mode in ("RGB", "RGBA"):
-                src = im
-            elif im.mode == "P" and "transparency" in im.info:
-                src = im.convert("RGBA")
-            elif im.mode == "LA":
-                src = im.convert("RGBA")
-            else:
-                src = im.convert("RGB")
-            kw = {"format": "WEBP", "quality": int(quality), "method": int(method)}
-            icc = im.info.get("icc_profile")
-            if icc:
-                kw["icc_profile"] = icc
-            src.save(tmp, **kw)
+        with open(path, "rb") as f:
+            raw = f.read()
+        webp = _encode_webp(raw, quality, method)
+        if not webp:
+            return path
+        with open(tmp, "wb") as f:
+            f.write(webp)
         os.replace(tmp, out)
         try:
             os.remove(path)
