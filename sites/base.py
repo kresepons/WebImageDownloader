@@ -26,6 +26,21 @@ def sanitize_title(raw: str, fallback: str = "album", limit: int = 60) -> str:
     return t[:limit] or fallback
 
 
+COUNT_SUFFIX_RE = re.compile(r"[\[（(]\s*\d+\s*[Pp]\s*[\]）)]")
+
+
+def album_folder_title(raw: str, count: int = 0, fallback: str = "album",
+                       limit: int = 60) -> str:
+    """生成图集文件夹名：标题后追加 (nP)，标题已含 (nP) 则不重复追加。
+
+    兼容全角/方括号与小写 p，例如 (100P)、（100P）、[88P]、(100p)。
+    """
+    name = sanitize_title(raw, fallback=fallback, limit=limit)
+    if count > 0 and not COUNT_SUFFIX_RE.search(name):
+        name = f"{name} ({count}P)"
+    return name
+
+
 def unique(items) -> list:
     """去重并保持顺序。"""
     seen, out = set(), []
@@ -50,6 +65,9 @@ class SiteParser:
     name = "通用站点"
     # 用于自动识别站点的正则；None 表示不参与自动识别（仅作兜底）
     url_re = None
+    # 解析器主网页地址（str 或 list[str]），用于在 sites/ 下生成 .url 快捷方式；
+    # 留空时尝试从 url_re 自动推导站点主页
+    home_url = ""
     headers = DEFAULT_HEADERS
     encoding = "utf-8"
 

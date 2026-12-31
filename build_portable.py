@@ -1,9 +1,12 @@
 # -*- coding: utf-8 -*-
 r"""打包 portable 版单文件 exe（无需安装、不写注册表）。
 
-WebImageDownloader（WID）不内置任何站点解析器；exe 只包含加载器与基类，
-解析器以独立 .py 放在 exe 同目录 sites/ 下，启动时自动加载，
-后续新增/修改解析器无需重新打包。
+WebImageDownloader（WID）不内置任何站点解析器；exe 只包含加载器、基类与
+pywebview 界面资源（web_ui/index.html），解析器以独立 .py 放在 exe 同目录
+sites/ 下，启动时自动加载，后续新增/修改解析器无需重新打包。
+
+界面由 pywebview（Windows 上为 WebView2 / Edge Chromium）渲染，运行需要
+系统已安装 Microsoft Edge WebView2 Runtime（Win10/11 一般自带）。
 
 运行:
     python build_portable.py
@@ -24,10 +27,10 @@ APP_DIR = os.path.dirname(os.path.abspath(__file__))
 EXE_NAME = "WebImageDownloader"
 ICON_ICO = os.path.join(APP_DIR, "WebImageDownloader.ico")
 MAIN_SCRIPT = os.path.join(APP_DIR, "WebImageDownloader.py")
+WEB_UI_DIR = os.path.join(APP_DIR, "web_ui")
 DIST_DIR = os.path.join(APP_DIR, "dist")
 BUILD_DIR = os.path.join(APP_DIR, "build_tmp")
 DOC_NAME = "解析器编写说明.md"
-GUI_ICON_NAME = "WebImageDownloader_256.png"
 
 # 外部解析器可能用到的标准库/解析库，不打包进 exe 会导致运行期 ModuleNotFoundError
 HIDDEN_IMPORTS = (
@@ -40,27 +43,33 @@ HIDDEN_IMPORTS = (
     "bs4", "lxml", "lxml.html",
     # CDP Cookie 抓取（Edge 调试端口）
     "websockets", "websockets.sync", "websockets.sync.client",
+    # pywebview 界面层（惰性 import，需要显式声明）
+    "webview", "webview.http", "webview.util",
+    "webview.platforms.winforms", "webview.platforms.edgechromium",
+    # 下载后转 WebP（image_convert.py）
+    "image_convert", "PIL", "PIL.Image", "PIL.WebPImagePlugin",
 )
 
-
-def extract_gui_icon(ico_path: str, out_png: str) -> bool:
-    """从 ICO 中提取 256x256 PNG 供 Tk 窗口图标使用；失败则跳过。"""
-    try:
-        from PIL import Image
-        im = Image.open(ico_path)
-        if (256, 256) not in im.info.get("sizes", []):
-            return False
-        im.size = (256, 256)
-        im.convert("RGBA").save(out_png, format="PNG")
-        return True
-    except Exception as e:
-        print(f"[warn] 无法提取 GUI 图标 PNG: {e}")
-        return False
+# 不使用的可选依赖，排除以免体积膨胀（requests 必须保留）
+EXCLUDED_MODULES = (
+    "socketio", "engineio", "flask", "flask_socketio", "flask_cors", "werkzeug",
+    "pydantic", "pydantic_core", "cryptography", "zstandard", "chardet",
+    "win32", "win32evtlog", "win32evtlogutil", "win32api",
+    "tkinter", "aiohttp",
+    # pywebview 的非 Windows 平台后端（webview.guilib 会静态引用全部平台，
+    # 不排除会把 PyQt5 / numpy / PIL 一并打包进来）
+    "webview.platforms.qt", "webview.platforms.qtwebkit",
+    "webview.platforms.gtk", "webview.platforms.cocoa",
+    "webview.platforms.android", "webview.platforms.cef",
+    "PyQt5", "PyQt6", "PySide2", "PySide6", "numpy",
+)
 
 
 def main():
     os.makedirs(BUILD_DIR, exist_ok=True)
-    gui_png = os.path.join(BUILD_DIR, GUI_ICON_NAME)
+    if not os.path.isfile(os.path.join(WEB_UI_DIR, "index.html")):
+        raise SystemExit(f"缺少界面文件: {os.path.join(WEB_UI_DIR, 'index.html')}")
+
     cmd = [
         sys.executable, "-m", "PyInstaller",
         "--noconfirm", "--clean",
@@ -72,11 +81,15 @@ def main():
     ]
     if os.path.exists(ICON_ICO):
         cmd += ["--icon", ICON_ICO]
-    if extract_gui_icon(ICON_ICO, gui_png):
-        cmd += ["--add-data", f"{gui_png}{os.pathsep}."]
+        # 运行期窗口图标（App 在窗口显示后按 ico 设置小/大图标）
+        cmd += ["--add-data", f"{ICON_ICO}{os.pathsep}."]
+    # 界面资源（HTML/CSS/JS 单文件）随 exe 一起打包
+    cmd += ["--add-data", f"{WEB_UI_DIR}{os.pathsep}web_ui"]
     for mod in HIDDEN_IMPORTS:
         if importlib.util.find_spec(mod):
             cmd += ["--hidden-import", mod]
+    for mod in EXCLUDED_MODULES:
+        cmd += ["--exclude-module", mod]
     cmd.append(MAIN_SCRIPT)
 
     subprocess.run(cmd, check=True, cwd=APP_DIR)

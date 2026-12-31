@@ -59,11 +59,14 @@ _✨ 粘贴网址 → 添加任务 → 解析与下载并行，全部在图形�
 | 功能 | 说明 |
 |---|---|
 | **解析器外置** | exe 不含任何站点解析器，`sites\*.py` 启动时热加载；同 `id` 覆盖、其余插队优先匹配，改解析器无需重打包 |
+| **WebView2 界面** | 界面由 Edge Chromium 内核渲染（pywebview），列表滚动与窗口缩放流畅；页面通过 `poll` 增量同步任务状态（约 90ms 一次），支持 pywebview 桥接与本地 HTTP 兜底双通道 |
 | **解析下载流水线** | 解析线程与下载线程池并行，某个图集解析完立即开始下载，同时继续解析下一个 |
 | **独立进度条** | 每条任务一行状态与进度条，自动从「解析 p/t 页」切为「下载 x/y 张」，支持暂停 / 启动 |
+| **自动转 WebP** | 下载完成后把 jpg/png/bmp/单帧 gif 等静态图片自动转为同名 `.webp`（质量 90），动图（多帧 GIF / APNG / 动态 WebP）保持原格式，转换失败保留原图；可在设置页「全局设置 → 下载后自动转 WebP」开关（默认开启，立即生效） |
 | **断点续传** | 图片按序号命名，已存在文件直接跳过；任务状态持久化到 `tasks.json`，重启后手动续跑 |
 | **分类筛选** | 左侧「全部 / 下载中 / 解析中 / 暂停 / 已完成 / 失败」带计数，已完成页可逐条删除记录（保留本地文件） |
-| **剪贴板识别** | 后台监听剪贴板，发现已加载解析器支持的链接时以常驻内联提示条显示「立即添加」，不弹窗、不抢焦点 |
+| **剪贴板识别** | 左侧栏底部独立开关；开启后发现已加载解析器支持的链接时，自动填入「新建任务」地址栏（不覆盖已有输入、去重），点击「添加任务」即可，不弹窗、不抢焦点 |
+| **双主题** | 亮色 / 暗色 / 跟随系统（默认），设置页「全局设置」中切换，重启生效 |
 | **并发可配** | 设置页独立调整「并发解析数」与「并发下载数」（默认均 3，范围 1–16），同时控制解析器内部详情页并发 |
 | **按站点分目录** | 打开后每个解析器使用各自独立下载路径；关闭则全部落到统一默认目录 |
 | **Cookie 管理** | 设置页按站点配置 Cookie，支持打开独立 Edge 窗口登录后经 CDP 自动抓取（含 HttpOnly）；DPAPI 加密存入 `config.json`，请求中按响应 `Set-Cookie` 自动续期 |
@@ -117,24 +120,28 @@ exe 默认不带任何站点解析器。把对应站点的 `.py` 放到 exe 同�
 | `save_dirs` | 保存目录历史（底部输入框右侧下拉可逐条删除） |
 | `parse_workers` / `download_workers` | 并发解析数与并发下载数，默认均 3，范围 1–16 |
 | `site_per_dir` | 「按站点分目录」开关；打开后各解析器使用独立路径 |
-| `clipboard` | 是否监听剪贴板发现新链接 |
+| `clipboard` | 是否监听剪贴板发现新链接并自动填入地址栏 |
+| `theme` | 界面主题：`auto`（跟随系统，默认）/ `light` / `dark` |
 | `site_dirs` | 按解析器 `id` 配置的独立下载路径 |
 | `site_cookies` | 按解析器 `id` 配置的 Cookie，以 `dpapi:` 前缀加密存储 |
 | `done_urls` | 已完整下载的图集记录，用于去重与剪贴板识别 |
 
 ### 下载文件的目录结构
 
-图集按「保存根目录 / 图集标题」建一级文件夹，图片按序号命名：
+图集按「保存根目录 / 图集标题 (nP)」建一级文件夹，`n` 为解析出的图片总数（标题已含 `(nP)` 时不重复追加），并放入原图集页的 `图集链接.url` 快捷方式；图片按序号命名：
 
 ```
 D:/Downloads/
-└─ 示例图集/
+└─ 示例图集 (3P)/
    ├─ 001.jpg
    ├─ 002.jpg
-   └─ 003.jpg
+   ├─ 003.jpg
+   └─ 图集链接.url
 ```
 
 打开「按站点分目录」后，保存根目录改为对应解析器配置的独立路径（留空则在默认目录下按解析器 `id` 建子目录）。
+
+启动时会在 `sites/` 下为每个已加载解析器自动生成 `<id>.url` 主网页快捷方式，双击即可打开对应站点主页。
 
 ## 系统要求
 
@@ -142,17 +149,17 @@ D:/Downloads/
 |---|---|
 | 系统 | **64 位 Windows 10（1809+）/ Windows 11** |
 | 架构 | x64（Intel / AMD） |
-| 运行库 | 无需安装 Python、.NET，系统自带组件即可 |
+| 运行库 | 无需安装 Python、.NET；界面依赖 Microsoft Edge WebView2 Runtime（Windows 11 自带，Windows 10 一般随 Edge 已安装；缺失时启动会弹窗提示下载地址） |
 | Cookie 抓取 | 需本机已安装 Microsoft Edge（用于独立 profile + CDP） |
 | 不支持 | Windows 7 / 8 / 8.1、32 位系统 |
 
-从源码运行支持 Python 3.10+（界面依赖 tkinter，打包图标提取另需 Pillow）。
+从源码运行支持 Python 3.10+（界面依赖 pywebview；下载后转 WebP 依赖 Pillow；解析器与 Cookie 抓取依赖 requests / beautifulsoup4 / lxml / websockets）。
 
 ## 从源码运行
 
 ```bat
 python -m venv .venv
-.venv\Scripts\python.exe -m pip install requests websockets Pillow pyinstaller
+.venv\Scripts\python.exe -m pip install requests beautifulsoup4 lxml websockets pywebview Pillow pyinstaller
 .venv\Scripts\python.exe WebImageDownloader.py
 ```
 
@@ -174,10 +181,14 @@ WebImageDownloader.exe --list <图集URL>        :: 只输出解析到的图片�
 ## 项目结构
 
 ```
-WebImageDownloader.py      图形界面、任务引擎与命令行入口
+WebImageDownloader.py      应用入口、任务引擎、界面桥接与命令行入口
+web_ui/
+    index.html             界面页面（HTML+CSS+JS 单文件，内嵌图标，打包进 exe）
+image_convert.py           下载后静态图片转 WebP
 cookie_grabber.py          Edge CDP Cookie 抓取模块
+icon/                      界面按钮 SVG 图标源文件
 build_portable.py          PyInstaller 打包脚本
-WebImageDownloader.ico     多尺寸图标（exe 与窗口共用）
+WebImageDownloader.ico     多尺寸图标（exe、窗口与界面品牌图标共用）
 sites/
     __init__.py            外部解析器加载器与注册表
     base.py                解析器基类 SiteParser 与公共工具
@@ -222,10 +233,11 @@ README.md                 本说明
 | 库 | 用途 |
 |---|---|
 | [Python](https://www.python.org/) | 运行时 |
-| [Tcl/Tk (tkinter)](https://www.tcl.tk/) | 图形界面 |
+| [pywebview](https://pywebview.flowrl.com/) | 桌面窗口与 JS 桥接 |
+| [Microsoft Edge WebView2](https://developer.microsoft.com/microsoft-edge/webview2/) | 界面渲染内核（Chromium） |
 | [Requests](https://requests.readthedocs.io/) | HTTP 请求与会话管理 |
 | [websockets](https://github.com/python-websockets/websockets) | Edge CDP 通信（Cookie 抓取） |
-| [Pillow](https://github.com/python-pillow/Pillow) | 从 ICO 提取窗口图标 |
+| [Pillow](https://github.com/python-pillow/Pillow) | 图片转 WebP（`image_convert.py`） |
 | [PyInstaller](https://github.com/pyinstaller/pyinstaller) | 打包为单文件 exe |
 
 ### 开发工具

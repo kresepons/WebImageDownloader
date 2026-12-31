@@ -9,6 +9,7 @@
 
 import importlib.util
 import os
+import re
 import sys
 
 from .base import SiteParser, og_title, sanitize_title, unique
@@ -91,7 +92,63 @@ def load_external_parsers(sites_dir: str = None) -> list:
                 sys.path.remove(sites_dir)
             except ValueError:
                 pass
+    write_site_home_shortcuts(sites_dir)
     return loaded
+
+
+def _home_urls_from_pattern(url_re) -> list:
+    """从 url_re 的 ^https?://host/... 中推导站点主页（仅支持字面域名）。"""
+    pat = getattr(url_re, "pattern", "") or ""
+    m = re.search(r"https\\?://(?:\(\?:www\\\.\)\?)?([^/\s]+)", pat)
+    if not m:
+        return []
+    host = m.group(1).replace("\\.", ".")
+    if not re.fullmatch(r"[A-Za-z0-9.-]+", host):
+        return []
+    return [f"https://{host}/"]
+
+
+def site_home_urls(parser: SiteParser) -> list:
+    """返回解析器的主网页地址列表。"""
+    raw = getattr(parser, "home_url", "") or ""
+    if isinstance(raw, str):
+        urls = [raw.strip()] if raw.strip() else []
+    else:
+        urls = [str(u).strip() for u in raw if str(u).strip()]
+    return urls or _home_urls_from_pattern(getattr(parser, "url_re", None))
+
+
+def write_internet_shortcut(path: str, url: str):
+    """写 Windows 标准 .url 快捷方式。"""
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("[InternetShortcut]\n")
+        f.write(f"URL={url.strip()}\n")
+        f.write("IconIndex=0\n")
+
+
+def write_site_home_shortcuts(sites_dir: str = None) -> int:
+    """在 sites/ 下为每个已加载解析器生成主网页 .url 快捷方式。"""
+    if sites_dir is None:
+        root = (os.path.dirname(os.path.abspath(sys.executable))
+                if getattr(sys, "frozen", False)
+                else os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        sites_dir = os.path.join(root, "sites")
+    if not os.path.isdir(sites_dir):
+        return 0
+    n = 0
+    for parser in list(SITE_PARSERS):
+        urls = site_home_urls(parser)
+        for url in urls:
+            if not url.startswith(("http://", "https://")):
+                continue
+            pid = re.sub(r'[\\/:*?"<>|]', "_", str(parser.id or parser.name or "site"))
+            fname = f"{pid}.url" if len(urls) == 1 else f"{pid}_{re.sub(r'[^A-Za-z0-9.-]', '_', url.split('/')[2])}.url"
+            try:
+                write_internet_shortcut(os.path.join(sites_dir, fname), url)
+                n += 1
+            except OSError:
+                pass
+    return n
 
 
 load_external_parsers()

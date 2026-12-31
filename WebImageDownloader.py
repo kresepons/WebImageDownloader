@@ -7,7 +7,8 @@ WebImageDownloader（WID）
 程序按链接自动识别站点解析器（exe 同目录 sites/*.py，需自行放置），采用
 「解析线程 → 下载线程池」流水线：某个图集解析完立即开始下载，同时继续解析
 下一个；图片级断点续传，任务状态写入 tasks.json，重启后一律为暂停，
-需手动点「启动」。
+需手动点「启动」。每个图集目录写入「图集链接.url」快捷方式，启动时会扫描
+下载目录（含各站点独立路径）下所有 .url 并恢复为「已下载」记录。
 
 运行:
     python WebImageDownloader.py                      # 图形界面
@@ -20,21 +21,20 @@ import ctypes
 import inspect
 import json
 import os
-import queue
 import re
 import subprocess
 import sys
 import threading
 import time
-import tkinter as tk
+import winreg
 from concurrent.futures import ThreadPoolExecutor
-from tkinter import ttk, filedialog
 
 import requests
 
 from sites import LOAD_ERRORS, detect_parser, is_supported_album_url, list_sites
 from sites.base import DEFAULT_HEADERS as HEADERS
 from cookie_grabber import CookieGrabber, base_domain, cookies_to_header
+from image_convert import convert_to_webp
 
 # ---------------- 路径与配置 ----------------
 
@@ -77,6 +77,50 @@ def load_config() -> dict:
 
 def save_config(cfg: dict):
     save_json(CONFIG_PATH, cfg)
+
+
+def write_url_shortcut(out_dir: str, url: str):
+    """在图集目录写入 Windows .url 快捷方式，双击可回到原图集页。"""
+    try:
+        os.makedirs(out_dir, exist_ok=True)
+        path = os.path.join(out_dir, "图集链接.url")
+        content = "[InternetShortcut]\r\nURL=" + url.strip() + "\r\nIconIndex=0\r\n"
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            f.write(content)
+    except Exception:
+        pass
+
+
+_URL_FILE_LINE = re.compile(r"^\s*URL\s*=\s*(.+?)\s*$", re.I)
+
+
+def scan_url_shortcuts(dirs) -> list:
+    """递归扫描下载根目录下的所有 .url 快捷方式，提取其中的图集链接。"""
+    found, seen = [], set()
+    for root in dirs:
+        if not root or not os.path.isdir(root):
+            continue
+        try:
+            for dirpath, _dirnames, filenames in os.walk(root):
+                for fn in filenames:
+                    if not fn.lower().endswith(".url"):
+                        continue
+                    try:
+                        with open(os.path.join(dirpath, fn), "r",
+                                  encoding="utf-8", errors="ignore") as f:
+                            for line in f:
+                                m = _URL_FILE_LINE.match(line)
+                                if m:
+                                    u = normalize_url(m.group(1))
+                                    if u and u not in seen:
+                                        seen.add(u)
+                                        found.append(u)
+                                    break
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+    return found
 
 
 # ---------------- Windows DPAPI 加密（Cookie 不明文落盘） ----------------
@@ -139,6 +183,8 @@ def sniff_ext(head: bytes, url_ext: str) -> str:
         return ".jpg"
     if head[:8] == b"\x89PNG\r\n\x1a\n":
         return ".png"
+    if head[:6] in (b"GIF87a", b"GIF89a"):
+        return ".gif"
     return url_ext or ".jpg"
 
 
@@ -197,14 +243,14 @@ def existing_image_count(out_dir: str) -> int:
         return 0
     n = 0
     for fn in os.listdir(out_dir):
-        if re.match(r'^\d{3,5}\.(?:jpg|jpeg|webp|png)$', fn, re.I) \
+        if re.match(r'^\d{3,5}\.(?:jpg|jpeg|webp|png|gif)$', fn, re.I) \
                 and os.path.getsize(os.path.join(out_dir, fn)) > 0:
             n += 1
     return n
 
 
 def has_image(out_dir: str, idx: int) -> str:
-    for ext in (".jpg", ".jpeg", ".webp", ".png"):
+    for ext in (".jpg", ".jpeg", ".webp", ".png", ".gif"):
         p = os.path.join(out_dir, f"{idx:03d}{ext}")
         if os.path.exists(p) and os.path.getsize(p) > 0:
             return p
@@ -212,7 +258,8 @@ def has_image(out_dir: str, idx: int) -> str:
 
 
 def download_one(url: str, out_dir: str, idx: int, session: requests.Session,
-                 headers: dict, stop_evt: threading.Event) -> str:
+                 headers: dict, stop_evt: threading.Event,
+                 webp: bool = True) -> str:
     """下载单张图片，已存在则跳过；返回 "ok" / "skip" / "fail" / "stop"。"""
     if stop_evt.is_set():
         return "stop"
@@ -240,6 +287,8 @@ def download_one(url: str, out_dir: str, idx: int, session: requests.Session,
                     for c in chunks:
                         f.write(c)
                 os.replace(tmp, path)
+                if webp:
+                    convert_to_webp(path)
                 return "ok"
         except Exception:
             if attempt == 2:
@@ -372,6 +421,28 @@ class TaskEngine:
         self.save()
         self.app.ui(self.app.refresh_tasks)
 
+    def redownload_task(self, t: Task):
+        """清空图集目录内已下载图片，重新解析并覆盖下载（保留 .url 快捷方式）。"""
+        with t.lock:
+            out_dir = t.out_dir
+            t.images = []
+            t.out_dir = ""
+            t.images_total = 0
+            t.images_done = 0
+            t.pages_done = 0
+            t.pages_total = 0
+        if out_dir and os.path.isdir(out_dir):
+            try:
+                for fn in os.listdir(out_dir):
+                    if re.match(r'^\d{3,5}\.(?:jpg|jpeg|webp|png|gif)(?:\.part)?$', fn, re.I):
+                        try:
+                            os.remove(os.path.join(out_dir, fn))
+                        except OSError:
+                            pass
+            except OSError:
+                pass
+        self.start_task(t)
+
     def schedule(self):
         """按 parse_workers 限制同时解析的任务数。"""
         with self._sched_lock:
@@ -430,8 +501,9 @@ class TaskEngine:
                 return
             if not images:
                 raise RuntimeError("未找到图片")
-            out_dir = self.app.task_out_dir(parser.id, title)
+            out_dir = self.app.task_out_dir(parser.id, title, len(images))
             os.makedirs(out_dir, exist_ok=True)
+            write_url_shortcut(out_dir, t.url)
             with t.lock:
                 t.title = title
                 t.images = images
@@ -477,7 +549,8 @@ class TaskEngine:
             session = self.app.make_session(t.parser_id)
             try:
                 res = download_one(url, out_dir, idx, session,
-                                   self.app.download_headers(t.url, t.parser_id), t.stop_evt)
+                                   self.app.download_headers(t.url, t.parser_id), t.stop_evt,
+                                   webp=self.app.convert_webp)
             finally:
                 session.close()
             if res == "stop":
@@ -513,159 +586,308 @@ class TaskEngine:
         self.save()
 
 
-# ---------------- 界面配色 ----------------
 
-BG = "#f3f5fa"
-CARD = "#ffffff"
-TEXT = "#1f2937"
-MUTED = "#6b7280"
-ACCENT = "#3d6ff2"
-ACCENT_HOVER = "#2f5bdb"
-ACCENT_DISABLED = "#b9c8f7"
-BORDER = "#dfe4ee"
-DANGER_BG = "#fdeceb"
-DANGER_FG = "#c0392b"
-DANGER_HOVER = "#fadad7"
-OK_FG = "#15803d"
-WARN_FG = "#b45309"
-FAMILY = "Microsoft YaHei UI"
+# ---------------- 界面（pywebview / WebView2） ----------------
 
-PLACEHOLDER = ("每行粘贴一个图集链接\n"
-               "需先在 exe 同目录 sites\\ 放入对应站点的解析器")
+APP_TITLE = "WebImageDownloader (WID)"
+DEFAULT_COL_WIDTHS = (220, 180, 200)
+LEGACY_COL_WIDTHS = ([240, 150, 160], [240, 200, 220])
+THEME_BG = {"light": "#f4f6fa", "dark": "#1b2432"}
+CF_UNICODETEXT = 13
 
 
-def make_minus_icon() -> tk.PhotoImage:
-    """12x12 红色减号图标（用于历史路径下拉删除）。"""
-    img = tk.PhotoImage(width=12, height=12)
-    img.put("#c0392b", to=(2, 5, 10, 7))
-    return img
+def detect_system_dark() -> bool:
+    """读取系统「应用使用浅色主题」开关；读取失败按浅色处理。"""
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+        ) as k:
+            return int(winreg.QueryValueEx(k, "AppsUseLightTheme")[0]) == 0
+    except Exception:
+        return False
 
 
-def make_folder_icon() -> tk.PhotoImage:
-    """14x12 文件夹图标（用于打开文件夹按钮）。"""
-    img = tk.PhotoImage(width=14, height=12)
-    img.put("#eab308", to=(0, 3, 13, 11))
-    img.put("#ca8a04", to=(0, 1, 6, 3))
-    img.put("#facc15", to=(1, 4, 12, 5))
-    return img
+def resolve_theme(mode: str) -> str:
+    """把主题模式解析为实际主题：light / dark。auto 时跟随系统。"""
+    if mode == "dark":
+        return "dark"
+    if mode == "light":
+        return "light"
+    return "dark" if detect_system_dark() else "light"
 
 
-class TaskRow:
-    """一行自绘任务记录：地址 / 名称 / 进度 / 暂停启动 / 打开文件夹 /（已完成）删除。"""
+def read_clipboard_text() -> str:
+    """用 Win32 API 读取剪贴板中的 Unicode 文本（替代原 Tk clipboard_get）。"""
+    try:
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        user32.OpenClipboard.argtypes = [ctypes.c_void_p]
+        user32.OpenClipboard.restype = ctypes.c_int
+        user32.GetClipboardData.argtypes = [ctypes.c_uint]
+        user32.GetClipboardData.restype = ctypes.c_void_p
+        user32.CloseClipboard.restype = ctypes.c_int
+        kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+        kernel32.GlobalLock.restype = ctypes.c_void_p
+        kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+        kernel32.GlobalUnlock.restype = ctypes.c_int
+    except Exception:
+        return ""
+    opened = False
+    for _ in range(5):
+        try:
+            if user32.OpenClipboard(None):
+                opened = True
+                break
+        except Exception:
+            pass
+        time.sleep(0.02)
+    if not opened:
+        return ""
+    text = ""
+    try:
+        h = user32.GetClipboardData(CF_UNICODETEXT)
+        if h:
+            ptr = kernel32.GlobalLock(ctypes.c_void_p(h))
+            if ptr:
+                try:
+                    text = ctypes.wstring_at(ptr)
+                finally:
+                    kernel32.GlobalUnlock(ctypes.c_void_p(h))
+    except Exception:
+        text = ""
+    finally:
+        try:
+            user32.CloseClipboard()
+        except Exception:
+            pass
+    return text or ""
 
-    COLS = (240, 150, 160, 56, 46, 46)
 
-    def __init__(self, parent, task: Task, app, show_delete: bool):
-        self.task, self.app = task, app
-        self.frame = tk.Frame(parent, bg=CARD, highlightthickness=1,
-                              highlightbackground=BORDER)
-        self.frame.pack(fill="x", padx=8, pady=3)
-        grid = tk.Frame(self.frame, bg=CARD)
-        grid.pack(fill="x", padx=8, pady=6)
-        self.grid = grid
-        cols = list(self.COLS)
-        if not show_delete:
-            cols[-1] = 0
-        for i, w in enumerate(cols):
-            grid.columnconfigure(i, weight=0, minsize=w)
-        grid.columnconfigure(0, weight=1)
+class Api:
+    """只暴露给 JS 的公开 API。
 
-        self.url_lbl = tk.Label(grid, text="", bg=CARD, fg=TEXT, anchor="w",
-                                font=(FAMILY, 9))
-        self.url_lbl.grid(row=0, column=0, sticky="ew", padx=(0, 8))
-        self.title_lbl = tk.Label(grid, text="", bg=CARD, fg=TEXT, anchor="w",
-                                  font=(FAMILY, 9))
-        self.title_lbl.grid(row=0, column=1, sticky="ew", padx=(0, 8))
+    pywebview 会递归暴露对象的公开属性/方法（下划线开头跳过），
+    因此这里只放公开方法，App 引用保存在私有的 _app 中。
+    """
 
-        pcol = tk.Frame(grid, bg=CARD)
-        pcol.grid(row=0, column=2, sticky="ew", padx=(0, 8))
-        self.pb = ttk.Progressbar(pcol, style="Row.Horizontal.TProgressbar", maximum=100)
-        self.pb.pack(fill="x")
-        self.prog_lbl = tk.Label(pcol, text="", bg=CARD, fg=MUTED, anchor="w",
-                                 font=(FAMILY, 8))
-        self.prog_lbl.pack(fill="x")
+    def __init__(self, app):
+        self._app = app
 
-        self.toggle_btn = ttk.Button(grid, text="启动", style="Mini.TButton", width=6,
-                                     command=lambda: self.app.toggle_task(task))
-        self.toggle_btn.grid(row=0, column=3, padx=(0, 4))
-        self.open_btn = ttk.Button(grid, image=self.app.folder_icon, style="Mini.TButton",
-                                   width=3, command=lambda: self.app.open_task_folder(task))
-        self.open_btn.grid(row=0, column=4, padx=(0, 4))
-        if show_delete:
-            self.del_btn = ttk.Button(grid, text="删除", style="Mini.TButton", width=5,
-                                      command=lambda: self.app.delete_task(task))
-            self.del_btn.grid(row=0, column=5)
-        task._row = self
-        self.update()
+    # ---------- 状态轮询 ----------
+    def poll(self, since=0):
+        return self._app.poll(since)
 
-    def update(self):
-        t = self.task
-        if not self.frame.winfo_exists():
-            return
-        self.url_lbl.configure(text=short_url(t.url, 40))
-        self.title_lbl.configure(text=short_title(t.title or "等待解析", 18))
-        if t.phase == "parsing":
-            pct = (t.pages_done / t.pages_total * 100) if t.pages_total else 5
-            txt = f"解析 {t.pages_done}/{t.pages_total} 页" if t.pages_total else "解析中…"
-            col = ACCENT
-        elif t.phase == "downloading":
-            pct = (t.images_done / t.images_total * 100) if t.images_total else 0
-            txt = f"下载 {t.images_done}/{t.images_total} 张"
-            col = OK_FG
-        elif t.phase == "done":
-            pct = 100
-            txt = f"完成 {t.images_total} 张"
-            col = OK_FG
-        elif t.phase == "error":
-            pct = 0
-            txt = t.error or "失败"
-            col = DANGER_FG
-        elif t.phase == "paused":
-            pct = (t.images_done / t.images_total * 100) if t.images_total else 0
-            if t.images_total:
-                txt = f"暂停 {t.images_done}/{t.images_total} 张"
-            elif t.pages_total:
-                txt = f"暂停 解析 {t.pages_done}/{t.pages_total} 页"
-            else:
-                txt = "已暂停"
-            col = WARN_FG
-        else:
-            pct, txt, col = 0, "排队中", MUTED
-        self.pb["value"] = pct
-        self.pb.configure(style="Row.Horizontal.TProgressbar")
-        self.prog_lbl.configure(text=txt, fg=col)
-        self.toggle_btn.configure(text="暂停" if t.phase in ("queued", "parsing", "downloading")
-                                  else "启动")
+    # ---------- 新建任务 / 分类 ----------
+    def add_from_input(self, text=""):
+        return self._app.add_from_input(text or "")
+
+    def set_category(self, key="all"):
+        return self._app.set_category(key or "all")
+
+    def task_action(self, task_id="", action=""):
+        return self._app.task_action(task_id or "", action or "")
+
+    # ---------- 保存目录 ----------
+    def set_save_dir(self, path=""):
+        return self._app.set_save_dir(path or "")
+
+    def pick_save_dir(self, initial=""):
+        return self._app.pick_save_dir(initial or "")
+
+    def delete_dir_history(self, path=""):
+        return self._app.delete_dir_history(path or "")
+
+    def open_folder(self, path=""):
+        return self._app.open_folder(path or "")
+
+    # ---------- 其它 ----------
+    def set_clipboard(self, on=False):
+        return self._app.set_clipboard(on)
+
+    def set_col_widths(self, widths=None):
+        return self._app.set_col_widths(widths or [])
+
+    def get_settings(self):
+        return self._app.get_settings()
+
+    def save_settings(self, data=None):
+        return self._app.save_settings(data or {})
+
+    def pick_folder(self, initial=""):
+        return self._app.pick_folder(initial or "")
+
+    def open_sites_dir(self):
+        return self._app.open_sites_dir()
+
+    # ---------- Cookie 抓取 ----------
+    def cookie_launch(self, url=""):
+        return self._app.cookie_launch(url or "")
+
+    def cookie_fetch(self, url=""):
+        return self._app.cookie_fetch(url or "")
+
+    def cookie_close(self):
+        return self._app.cookie_close()
+
+
+class _UiBridge:
+    """本地 HTTP 兜底通道（127.0.0.1 随机端口）。
+
+    正常路径是 js_api 返回值；但 pywebview 5.1 的 js_api 返回值内部依赖
+    window.evaluate_js，个别 WebView2 版本上会卡死。页面首次 poll 超时后
+    会自动改用本通道（GET /poll?rev=…、POST /call/<method>，参数为 JSON 数组）。
+    """
+
+    def __init__(self, api):
+        self.api = api
+        self.port = 0
+        self._srv = None
+
+    def start(self) -> int:
+        import http.server
+        import socketserver
+        import urllib.parse
+
+        bridge = self.api
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *a):
+                pass
+
+            def _send(self, obj, code=200):
+                body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+                try:
+                    self.send_response(code)
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.send_header("Access-Control-Allow-Origin", "*")
+                    self.send_header("Access-Control-Allow-Headers", "*")
+                    self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(body)
+                except Exception:
+                    pass
+
+            def do_OPTIONS(self):
+                self._send({})
+
+            def do_GET(self):
+                try:
+                    parsed = urllib.parse.urlparse(self.path)
+                    q = urllib.parse.parse_qs(parsed.query)
+                    if parsed.path == "/poll":
+                        since = int(q.get("rev", ["0"])[0])
+                        self._send({"ok": True, "state": bridge.poll(since)})
+                    else:
+                        self._send({"ok": False, "msg": "not found"}, 404)
+                except Exception as e:
+                    self._send({"ok": False, "msg": str(e)})
+
+            def do_POST(self):
+                try:
+                    parsed = urllib.parse.urlparse(self.path)
+                    name = parsed.path.rsplit("/", 1)[-1]
+                    n = int(self.headers.get("Content-Length") or 0)
+                    raw = self.rfile.read(n) if n > 0 else b"[]"
+                    args = json.loads(raw.decode("utf-8") or "[]")
+                    if not isinstance(args, list):
+                        args = [args]
+                    fn = None
+                    if name and not name.startswith("_") and name != "poll":
+                        fn = getattr(bridge, name, None)
+                    if not callable(fn):
+                        self._send({"ok": False, "msg": "unknown method"}, 404)
+                        return
+                    self._send({"ok": True, "result": fn(*args)})
+                except Exception as e:
+                    self._send({"ok": False, "msg": str(e)})
+
+        class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
+            daemon_threads = True
+            allow_reuse_address = True
+
+        try:
+            self._srv = Server(("127.0.0.1", 0), Handler)
+            self.port = int(self._srv.server_address[1])
+            threading.Thread(target=self._srv.serve_forever, daemon=True,
+                             name="wid-http-bridge").start()
+        except Exception:
+            self._srv = None
+            self.port = 0
+        return self.port
+
+    def stop(self):
+        srv, self._srv = self._srv, None
+        if srv is not None:
+            try:
+                srv.shutdown()
+            except Exception:
+                pass
 
 
 class App:
-    def __init__(self, root: tk.Tk):
-        self.root = root
+    """界面后端：状态同步、任务操作、配置与界面状态全部通过 poll() 推给页面。"""
+
+    def __init__(self):
         self.cfg = load_config()
-        self._q = queue.Queue()
-        self._ph = False
+        cfg_theme = self.cfg.get("theme", "auto")
+        self.theme_mode = cfg_theme if cfg_theme in ("auto", "light", "dark") else "auto"
+
+        # ---- 状态同步（线程安全） ----
+        self._state_lock = threading.RLock()
+        self._rev = 0
+        self._force_full = True
+        self._dirty = set()
+        self._pending_input = []
+        self._vis_order = []
         self._category = "all"
+        self._state_closing = threading.Event()
+        self._status_msg = "就绪"
+
+        # ---- 剪贴板监听 ----
         self._clip_cands = []
         self._clip_seq = self._get_clip_seq()
         self._clip_text = ""
-        self._popup = None
+        self._clip_thread = None
 
-        # 设置项
+        # ---- .url 快捷方式扫描 ----
+        self._done_scan_started = False
+
+        # ---- Cookie 抓取 ----
+        self._cookie_status = {"status": "", "kind": "muted", "header": ""}
+        self._cookie_grabber = None
+        self._cookie_lock = threading.Lock()
+        self._last_cookie_save = 0.0
+        self._cookie_dirty = False
+
+        # ---- 系统主题缓存 ----
+        self._sys_theme_ts = 0.0
+        self._sys_dark = False
+
+        # ---- 窗口 / 清理 ----
+        self.window = None
+        self._webview = None
+        self._cleaned = False
+        self._bridge = None
+
+        # ---- 设置项 ----
         self.parse_workers = self._clamp_workers(self.cfg.get("parse_workers", 3))
         self.download_workers = self._clamp_workers(self.cfg.get("download_workers", 3))
         self.site_per_dir = bool(self.cfg.get("site_per_dir", False))
         self.clipboard_on = bool(self.cfg.get("clipboard", True))
+        self.convert_webp = bool(self.cfg.get("convert_webp", True))
         self.site_dirs = self.cfg.get("site_dirs") or {}
         self.site_cookies = self.cfg.get("site_cookies") or {}
         if not isinstance(self.site_dirs, dict):
             self.site_dirs = {}
         if not isinstance(self.site_cookies, dict):
             self.site_cookies = {}
-        self._cookie_lock = threading.Lock()
-        self._last_cookie_save = 0.0
-        self._cookie_dirty = False
 
-        # 保存目录历史
+        # ---- 保存目录历史 ----
         default_dir = os.path.join(APP_DIR, "downloads")
         self.dir_history = []
         for p in (self.cfg.get("save_dirs") or []):
@@ -676,49 +898,217 @@ class App:
                     self.dir_history.append(p)
         saved_dir = str(self.cfg.get("save_dir") or "").strip()
         self.default_dir = saved_dir or (self.dir_history[0] if self.dir_history else default_dir)
-        self._minus_icon = make_minus_icon()
-        self.folder_icon = make_folder_icon()
+        self.current_save_dir = self.default_dir
 
-        # 已下载记忆（用于去重与剪贴板识别）
+        # ---- 列宽（None = 自适应容器宽度） ----
+        raw_cols = self.cfg.get("col_widths") or []
+        try:
+            raw_list = list(raw_cols[:3])
+        except Exception:
+            raw_list = []
+        if raw_list in LEGACY_COL_WIDTHS:
+            raw_list = list(DEFAULT_COL_WIDTHS)  # 迁移旧默认列宽
+        saved_cols = None
+        try:
+            if len(raw_list) == 3:
+                saved_cols = [max(80, min(900, int(v))) for v in raw_list]
+        except (TypeError, ValueError):
+            saved_cols = None
+        self.saved_col_widths = saved_cols
+        self.col_widths = list(saved_cols or DEFAULT_COL_WIDTHS)
+
+        # ---- 已下载记忆（用于去重与剪贴板识别） ----
         self.done_keys = set()
         for u in (self.cfg.get("done_urls") or []):
             if url_key(u):
                 self.done_keys.add(url_key(u))
 
-        root.title("WebImageDownloader (WID)")
-        try:
-            icon_path = os.path.join(RESOURCE_DIR, "WebImageDownloader_256.png")
-            if not os.path.exists(icon_path):
-                icon_path = os.path.join(APP_DIR, "WebImageDownloader_256.png")
-            if os.path.exists(icon_path):
-                self._icon = tk.PhotoImage(file=icon_path)
-                root.iconphoto(True, self._icon)
-            else:
-                ico_path = os.path.join(APP_DIR, "WebImageDownloader.ico")
-                if os.path.exists(ico_path):
-                    root.iconbitmap(ico_path)
-        except Exception:
-            pass
-        root.configure(bg=BG)
-        root.geometry("960x560")
-        root.minsize(860, 500)
-        self._center(960, 560)
-        self._setup_style()
-        self._build_ui()
-
+        # ---- 任务引擎 ----
         self.engine = TaskEngine(self)
         self.engine.load()
 
-        root.protocol("WM_DELETE_WINDOW", self._on_close)
-        root.after(40, self._pump)
-        root.after(80, self.url_text.focus_set)
-        root.after(600, self._clip_tick)
-        self.refresh_tasks()
         if LOAD_ERRORS:
-            self.set_status(f"解析器加载失败 {len(LOAD_ERRORS)} 个: {LOAD_ERRORS[0][0]}")
+            self._status_msg = f"解析器加载失败 {len(LOAD_ERRORS)} 个: {LOAD_ERRORS[0][0]}"
         elif not list_sites():
-            self.set_status("未加载解析器，请把 .py 放到 exe 同目录 sites/ 下")
+            self._status_msg = "未加载解析器，请把 .py 放到 exe 同目录 sites/ 下"
 
+    # ---------------- 线程 / 状态同步 ----------------
+    def ui(self, fn, *args, **kwargs):
+        """后台线程投递 UI 更新：直接执行（所有状态都经锁保护，页面靠轮询取走）。"""
+        fn(*args, **kwargs)
+
+    def set_status(self, msg: str):
+        with self._state_lock:
+            self._status_msg = msg
+            self._rev += 1
+
+    def refresh_tasks(self):
+        with self._state_lock:
+            self._force_full = True
+            self._rev += 1
+
+    def update_task_row(self, task: Task):
+        with self._state_lock:
+            self._dirty.add(task.id)
+            self._rev += 1
+
+    def _current_theme(self) -> str:
+        if self.theme_mode == "light":
+            return "light"
+        if self.theme_mode == "dark":
+            return "dark"
+        now = time.time()
+        if now - self._sys_theme_ts > 1.0:
+            self._sys_dark = detect_system_dark()
+            self._sys_theme_ts = now
+        return "dark" if self._sys_dark else "light"
+
+    def _clip_dict(self) -> dict:
+        if not self.clipboard_on:
+            return {"on": False, "title": "○ 剪贴板已关闭",
+                    "detail": "开启后自动识别并填入地址栏"}
+        n = len(self._clip_cands)
+        if n:
+            detail = f"已填入 {n} 条：{short_url(self._clip_cands[-1], 26)}"
+        else:
+            detail = "识别到链接将自动填入地址栏"
+        return {"on": True, "title": "● 剪贴板监听中", "detail": detail}
+
+    def _visible_tasks(self, category: str = None) -> list:
+        with self.engine._lock:
+            tasks = list(self.engine.tasks)
+        cat = self._category if category is None else category
+        if cat == "all":
+            return tasks
+        if cat == "active":
+            return [t for t in tasks if t.phase == "downloading"]
+        if cat == "done":
+            return [t for t in tasks if t.phase == "done"]
+        return [t for t in tasks if t.phase == cat]
+
+    def _cat_counts(self) -> dict:
+        counts = {k: 0 for k, _ in CATEGORIES}
+        with self.engine._lock:
+            for t in self.engine.tasks:
+                counts["all"] += 1
+                if t.phase == "downloading":
+                    counts["active"] += 1
+                if t.phase in counts:
+                    counts[t.phase] += 1
+        return counts
+
+    def _row_state(self, t: Task):
+        """返回 (百分比 0-100, 进度文案, kind: accent/ok/err/warn/muted)。"""
+        if t.phase == "parsing":
+            pct = (t.pages_done / t.pages_total * 100) if t.pages_total else 5
+            txt = f"解析 {t.pages_done}/{t.pages_total} 页" if t.pages_total else "解析中…"
+            kind = "accent"
+        elif t.phase == "downloading":
+            pct = (t.images_done / t.images_total * 100) if t.images_total else 0
+            txt = f"下载 {t.images_done}/{t.images_total} 张"
+            kind = "ok"
+        elif t.phase == "done":
+            pct, txt, kind = 100, f"完成 {t.images_total} 张", "ok"
+        elif t.phase == "error":
+            pct, txt, kind = 0, ("解析失败" if t.error else "失败"), "err"
+        elif t.phase == "paused":
+            pct = (t.images_done / t.images_total * 100) if t.images_total else 0
+            if t.images_total:
+                txt = f"暂停 {t.images_done}/{t.images_total} 张"
+            elif t.pages_total:
+                txt = f"暂停 解析 {t.pages_done}/{t.pages_total} 页"
+            else:
+                txt = "已暂停"
+            kind = "warn"
+        else:
+            pct, txt, kind = 0, "排队中", "muted"
+        return max(0.0, min(100.0, pct)), txt, kind
+
+    def _row_toggle(self, t: Task, category: str = None):
+        """返回 (操作提示, 图标名: pause / redownload / play)。"""
+        cat = self._category if category is None else category
+        if t.phase in ("queued", "parsing", "downloading"):
+            return "暂停", "pause"
+        if cat == "done" and t.phase == "done":
+            return "重下（重新解析并覆盖图片）", "redownload"
+        return "启动", "play"
+
+    def _row_dict(self, t: Task, category: str = None) -> dict:
+        pct, txt, kind = self._row_state(t)
+        tip, icon = self._row_toggle(t, category)
+        title = t.title or "等待解析"
+        return {
+            "id": t.id,
+            "url": t.url,
+            "title": title,
+            "full_title": title,
+            "phase": t.phase,
+            "pct": int(round(pct)),
+            "prog": txt,
+            "kind": kind,
+            "prog_tip": (t.error or "解析失败") if t.phase == "error" else txt,
+            "toggle_tip": tip,
+            "icon": icon,
+            "parser_id": t.parser_id,
+        }
+
+    def poll(self, since: int = 0):
+        """增量状态接口：rev 未变化返回 None，否则返回本轮差异（页面每 ~90ms 轮询一次）。"""
+        with self._state_lock:
+            if since == self._rev:
+                return None
+            rev = self._rev
+            full = self._force_full
+            self._force_full = False
+            dirty = self._dirty
+            self._dirty = set()
+            pending = self._pending_input
+            self._pending_input = []
+            cat = self._category
+            out = {
+                "rev": rev,
+                "full": full,
+                "cats": None,  # 占位，锁外计算
+                "tasks": [],
+                "status": self._status_msg,
+                "clip": self._clip_dict(),
+                "cookie": dict(self._cookie_status),
+                "theme_mode": self.theme_mode,
+                "theme": self._current_theme(),
+                "category": cat,
+                "save_dir": self.current_save_dir or self.default_dir,
+                "dir_history": list(self.dir_history),
+                "input_add": pending,
+            }
+        vis = self._visible_tasks(cat)
+        vis_ids = [t.id for t in vis]
+        if full or vis_ids != self._vis_order:
+            full = True
+            self._vis_order = vis_ids
+            tasks = [self._row_dict(t, cat) for t in vis]
+        else:
+            tasks = [self._row_dict(t, cat) for t in vis if t.id in dirty]
+        out["full"] = full
+        out["tasks"] = tasks
+        out["cats"] = self._cat_counts()
+        return out
+
+    def _init_state(self, http_port: int = 0) -> dict:
+        st = self.poll(-1)
+        if not st:
+            st = {
+                "rev": self._rev, "full": True, "tasks": [], "cats": self._cat_counts(),
+                "status": self._status_msg, "clip": self._clip_dict(),
+                "cookie": dict(self._cookie_status), "theme_mode": self.theme_mode,
+                "theme": self._current_theme(), "category": self._category,
+                "save_dir": self.current_save_dir or self.default_dir,
+                "dir_history": list(self.dir_history), "input_add": [],
+            }
+        st["cols"] = list(self.saved_col_widths) if self.saved_col_widths else None
+        st["http_port"] = int(http_port or 0)
+        return st
+
+    # ---------------- 输入与任务添加 ----------------
     @staticmethod
     def _clamp_workers(v) -> int:
         try:
@@ -726,272 +1116,20 @@ class App:
         except Exception:
             return 3
 
-    def _center(self, w, h):
-        self.root.update_idletasks()
-        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
-        x = max(0, (sw - w) // 2)
-        y = max(0, (sh - h) // 2 - 20)
-        self.root.geometry(f"{w}x{h}+{x}+{y}")
-
-    # ---------------- 样式 ----------------
-    def _setup_style(self):
-        s = ttk.Style(self.root)
-        try:
-            s.theme_use("clam")
-        except Exception:
-            pass
-        s.configure("TFrame", background=BG)
-        s.configure("TButton", background="#e9edf5", foreground=TEXT,
-                    bordercolor="#e9edf5", lightcolor="#e9edf5", darkcolor="#e9edf5",
-                    focuscolor="#e9edf5", borderwidth=0, relief="flat",
-                    padding=(10, 5), font=(FAMILY, 9))
-        s.map("TButton",
-              background=[("disabled", "#eef1f6"), ("pressed", "#d7deea"), ("active", "#dde3ee")],
-              foreground=[("disabled", "#a3aab8")])
-        s.configure("Accent.TButton", background=ACCENT, foreground="#ffffff",
-                    bordercolor=ACCENT, lightcolor=ACCENT, darkcolor=ACCENT,
-                    focuscolor=ACCENT, padding=(14, 6), font=(FAMILY, 9, "bold"))
-        s.map("Accent.TButton",
-              background=[("disabled", ACCENT_DISABLED), ("pressed", ACCENT_HOVER), ("active", ACCENT_HOVER)],
-              foreground=[("disabled", "#f2f5ff")],
-              bordercolor=[("disabled", ACCENT_DISABLED), ("active", ACCENT_HOVER)],
-              lightcolor=[("disabled", ACCENT_DISABLED), ("active", ACCENT_HOVER)],
-              darkcolor=[("disabled", ACCENT_DISABLED), ("active", ACCENT_HOVER)])
-        s.configure("Mini.TButton", background="#eef1f7", foreground=TEXT,
-                    padding=(4, 2), font=(FAMILY, 8), bordercolor="#eef1f7",
-                    lightcolor="#eef1f7", darkcolor="#eef1f7", focuscolor="#eef1f7")
-        s.map("Mini.TButton", background=[("active", "#dbe5ff"), ("pressed", "#cfe0ff")],
-              foreground=[("active", ACCENT_HOVER)])
-        s.configure("Cat.TButton", background=BG, foreground=TEXT, padding=(8, 3),
-                    font=(FAMILY, 9), bordercolor=BG, lightcolor=BG, darkcolor=BG,
-                    focuscolor=BG, anchor="w")
-        s.map("Cat.TButton", background=[("active", "#dbe5ff"), ("pressed", "#dbe5ff")],
-              foreground=[("active", ACCENT_HOVER)])
-        s.configure("TEntry", fieldbackground=CARD, foreground=TEXT,
-                    bordercolor=BORDER, lightcolor=BORDER, darkcolor=BORDER,
-                    insertcolor=ACCENT, padding=(6, 5), font=(FAMILY, 9))
-        s.map("TEntry", bordercolor=[("focus", ACCENT)], lightcolor=[("focus", ACCENT)],
-              darkcolor=[("focus", ACCENT)])
-        s.configure("TCombobox", fieldbackground=CARD, background="#e9edf5",
-                    foreground=TEXT, arrowcolor=MUTED, bordercolor=BORDER,
-                    insertcolor=ACCENT, padding=(6, 4), font=(FAMILY, 9))
-        s.configure("Vertical.TScrollbar", background="#cfd6e4", troughcolor=CARD,
-                    bordercolor=CARD, arrowcolor=MUTED, lightcolor="#cfd6e4",
-                    darkcolor="#cfd6e4", gripcount=0, relief="flat")
-        s.configure("Row.Horizontal.TProgressbar", troughcolor="#e6eaf3",
-                    background=ACCENT, bordercolor="#e6eaf3", lightcolor=ACCENT,
-                    darkcolor=ACCENT, thickness=6, relief="flat")
-        s.configure("TCheckbutton", background=CARD, foreground=TEXT, font=(FAMILY, 9))
-        s.configure("TSpinbox", fieldbackground=CARD, foreground=TEXT,
-                    bordercolor=BORDER, arrowcolor=MUTED, padding=(4, 3),
-                    font=(FAMILY, 9))
-
-    # ---------------- 主页布局（方案 B 修订版） ----------------
-    def _build_ui(self):
-        root = self.root
-        # 顶栏
-        top = tk.Frame(root, bg=CARD, height=36)
-        top.pack(fill="x")
-        tk.Frame(top, bg=ACCENT, width=4).pack(side="left", fill="y")
-        ht = tk.Frame(top, bg=CARD)
-        ht.pack(side="left", fill="y", padx=12)
-        tk.Label(ht, text="WID", bg=CARD, fg=ACCENT,
-                 font=(FAMILY, 12, "bold")).pack(side="left", pady=7)
-        tk.Label(ht, text="WebImageDownloader", bg=CARD, fg=MUTED,
-                 font=(FAMILY, 9)).pack(side="left", padx=(8, 0), pady=(9, 0))
-        ttk.Button(top, text="设置", style="Mini.TButton",
-                   command=self.open_settings).pack(side="right", padx=10, pady=5)
-        tk.Frame(root, bg=BORDER, height=1).pack(fill="x")
-
-        # 新建任务条（3 行输入框 + 添加任务）
-        new_row = tk.Frame(root, bg=BG)
-        new_row.pack(fill="x", padx=12, pady=(8, 6))
-        tk.Label(new_row, text="新建任务", bg=BG, fg=TEXT,
-                 font=(FAMILY, 9, "bold")).pack(side="left", anchor="n", pady=6)
-        url_wrap = tk.Frame(new_row, bg=CARD, highlightthickness=1,
-                            highlightbackground=BORDER, highlightcolor=ACCENT)
-        url_wrap.pack(side="left", fill="x", expand=True, padx=(10, 8))
-        self.url_text = tk.Text(url_wrap, height=3, wrap="char", undo=True,
-                                relief="flat", bd=0, bg=CARD, fg=TEXT,
-                                insertbackground=ACCENT, selectbackground="#cfe0ff",
-                                font=(FAMILY, 9), padx=8, pady=6, highlightthickness=0)
-        url_sb = ttk.Scrollbar(url_wrap, orient="vertical", command=self.url_text.yview)
-        self.url_text.configure(yscrollcommand=url_sb.set)
-        url_sb.pack(side="right", fill="y")
-        self.url_text.pack(side="left", fill="both", expand=True)
-        self.url_text.bind("<FocusIn>", self._ph_clear)
-        self.url_text.bind("<FocusOut>", self._ph_set)
-        self.url_text.bind("<Control-Return>", lambda e: (self.add_from_input(), "break")[1])
-        self.url_text.bind("<<Paste>>", self._on_paste)
-        self._ph_set()
-        ttk.Button(new_row, text="添加任务", style="Accent.TButton",
-                   command=self.add_from_input).pack(side="left", anchor="n", pady=4)
-
-        # 主体：左侧分类栏 + 右侧记录表
-        main = tk.Frame(root, bg=BG)
-        main.pack(fill="both", expand=True, padx=12, pady=(0, 6))
-        left = tk.Frame(main, bg=CARD, highlightthickness=1, highlightbackground=BORDER,
-                        width=152)
-        left.pack(side="left", fill="y", padx=(0, 8))
-        left.pack_propagate(False)
-        tk.Label(left, text="分类", bg=CARD, fg=MUTED,
-                 font=(FAMILY, 8)).pack(anchor="w", padx=10, pady=(8, 4))
-        self.cat_btns = {}
-        for key, label in CATEGORIES:
-            b = ttk.Button(left, text=label, style="Cat.TButton",
-                           command=lambda k=key: self.set_category(k))
-            b.pack(fill="x", padx=6, pady=1)
-            self.cat_btns[key] = b
-        # 剪贴板内联提示卡
-        self.clip_card = tk.Frame(left, bg="#e8f0fe", highlightthickness=1,
-                                  highlightbackground="#c7d8fb")
-        self.clip_card.pack(fill="x", padx=8, pady=(10, 8))
-        self.clip_lbl = tk.Label(self.clip_card, text="剪贴板监听已开启", bg="#e8f0fe",
-                                 fg=ACCENT_HOVER, font=(FAMILY, 8), justify="left",
-                                 anchor="w", wraplength=126)
-        self.clip_lbl.pack(fill="x", padx=8, pady=(8, 4))
-        self.clip_add_btn = tk.Button(self.clip_card, text="立即添加", bg=ACCENT,
-                                      fg="#ffffff", activebackground=ACCENT_HOVER,
-                                      activeforeground="#ffffff", relief="flat", bd=0,
-                                      font=(FAMILY, 9, "bold"), cursor="hand2",
-                                      state="disabled", command=self.add_clipboard_links)
-        self.clip_add_btn.pack(fill="x", padx=8, pady=(2, 8))
-        self._update_clip_card()
-
-        # 右侧 5 列记录表
-        right = tk.Frame(main, bg=CARD, highlightthickness=1, highlightbackground=BORDER)
-        right.pack(side="left", fill="both", expand=True)
-        head = tk.Frame(right, bg="#f7f9fc", height=26)
-        head.pack(fill="x")
-        self.rows_canvas = tk.Canvas(right, bg=CARD, highlightthickness=0, bd=0)
-        self.rows_sb = ttk.Scrollbar(right, orient="vertical", command=self.rows_canvas.yview)
-        self.rows_canvas.configure(yscrollcommand=self.rows_sb.set)
-        self.rows_sb.pack(side="right", fill="y")
-        self.rows_canvas.pack(side="left", fill="both", expand=True)
-        self.rows_frame = tk.Frame(self.rows_canvas, bg=CARD)
-        self._canvas_win = self.rows_canvas.create_window((0, 0), window=self.rows_frame,
-                                                          anchor="nw")
-        self.rows_frame.bind("<Configure>", self._on_rows_configure)
-        self.rows_canvas.bind("<Configure>", self._on_canvas_configure)
-        self._build_head(head)
-
-        # 底部：状态 + 保存目录 + 历史下拉（每项带红色减号）
-        foot = tk.Frame(root, bg=CARD, height=38)
-        foot.pack(fill="x", padx=12, pady=(0, 8))
-        self.status_lbl = tk.Label(foot, text="就绪", bg=CARD, fg=MUTED,
-                                   font=(FAMILY, 8), anchor="w")
-        self.status_lbl.pack(side="left", padx=(8, 10))
-        tk.Label(foot, text="保存目录", bg=CARD, fg=TEXT,
-                 font=(FAMILY, 9, "bold")).pack(side="left")
-        self.current_save_dir = self.default_dir
-        self.dir_var = tk.StringVar(value=self.default_dir)
-        self.dir_entry = ttk.Entry(foot, textvariable=self.dir_var, width=48)
-        self.dir_entry.pack(side="left", padx=(8, 2), fill="x", expand=True)
-        self.dir_var.trace_add("write", lambda *a: self._remember_default_dir())
-        self.dir_menu_btn = ttk.Button(foot, text="▾", style="Mini.TButton", width=2,
-                                       command=self._show_dir_popup)
-        self.dir_menu_btn.pack(side="left", padx=(0, 4))
-        ttk.Button(foot, text="浏览", style="Mini.TButton",
-                   command=self.pick_dir).pack(side="left", padx=(0, 4))
-        ttk.Button(foot, text="打开", style="Mini.TButton",
-                   command=self.open_default_folder).pack(side="left")
-
-    def _build_head(self, head):
-        cols = TaskRow.COLS
-        labels = ("地址", "名称", "进度", "操作", "文件夹", "")
-        for i, w in enumerate(cols):
-            head.columnconfigure(i, weight=1 if i == 0 else 0, minsize=w)
-        for i, (w, label) in enumerate(zip(cols, labels)):
-            if not w:
-                continue
-            anchor = "w" if i < 3 else "center"
-            tk.Label(head, text=label, bg="#f7f9fc", fg=MUTED,
-                     font=(FAMILY, 8, "bold"), anchor=anchor).grid(
-                row=0, column=i, sticky="ew", padx=(8, 4), pady=5)
-
-    def _on_rows_configure(self, _e=None):
-        self.rows_canvas.configure(scrollregion=self.rows_canvas.bbox("all"))
-
-    def _on_canvas_configure(self, e):
-        self.rows_canvas.itemconfigure(self._canvas_win, width=e.width)
-
-    # ---------------- 状态与 UI 队列 ----------------
-    def ui(self, fn, *args, **kwargs):
-        self._q.put((fn, args, kwargs))
-
-    def _pump(self):
-        try:
-            if not self.root.winfo_exists():
-                return
-        except tk.TclError:
-            return
-        for _ in range(200):
-            try:
-                fn, args, kwargs = self._q.get_nowait()
-            except queue.Empty:
-                break
-            try:
-                fn(*args, **kwargs)
-            except tk.TclError:
-                pass
-        try:
-            self.root.after(40, self._pump)
-        except tk.TclError:
-            pass
-
-    def set_status(self, msg: str):
-        try:
-            self.status_lbl.configure(text=msg)
-        except tk.TclError:
-            pass
-
-    # ---------------- 输入与任务添加 ----------------
-    def _ph_clear(self, _e=None):
-        if self._ph:
-            self.url_text.delete("1.0", "end")
-            self.url_text.configure(fg=TEXT)
-            self._ph = False
-
-    def _ph_set(self, _e=None):
-        if self.url_text.get("1.0", "end").strip():
-            return
-        self.url_text.delete("1.0", "end")
-        self.url_text.insert("1.0", PLACEHOLDER)
-        self.url_text.configure(fg="#9aa3b2")
-        self._ph = True
-
-    def _on_paste(self, _e=None):
-        try:
-            data = self.root.clipboard_get()
-        except tk.TclError:
-            return "break"
-        links = extract_link_lines(data)
-        sel = self.url_text.tag_ranges("sel")
-        if sel:
-            self.url_text.delete(sel[0], sel[1])
-        if links:
-            self._ph_clear()
-            self.url_text.insert("insert", "\n".join(links) + "\n")
-            self.url_text.see("insert")
-        else:
-            self._ph_clear()
-            self.url_text.insert("insert", data)
-            self.url_text.see("insert")
-        return "break"
-
-    def add_from_input(self):
-        """添加并启动：输入框链接转入下载记录并清空输入框。"""
-        raw = "" if self._ph else self.url_text.get("1.0", "end")
-        urls = extract_link_lines(raw)
+    def add_from_input(self, text: str):
+        """添加并启动：输入框链接转入下载列表。返回 {ok}，ok 时页面清空输入框。"""
+        urls = extract_link_lines(text or "")
         if not urls:
             self.set_status("✘ 请先粘贴至少一个图集链接")
-            return
-        self.url_text.delete("1.0", "end")
-        self._ph_set()
-        self._add_urls(urls)
+            return {"ok": False}
+        with self._state_lock:
+            self._clip_cands = []
+        added, skip = self._add_urls(urls)
+        return {"ok": True, "added": added, "skipped": skip}
 
     def _add_urls(self, urls: list):
-        existing = {url_key(t.url) for t in self.engine.tasks}
+        with self.engine._lock:
+            existing = {url_key(t.url) for t in self.engine.tasks}
         added = skip = 0
         for u in urls:
             k = url_key(u)
@@ -1005,15 +1143,9 @@ class App:
         if skip:
             msg += f"（跳过已在列表的 {skip} 个）"
         self.set_status(msg)
+        return added, skip
 
-    def add_clipboard_links(self):
-        links = list(self._clip_cands)
-        self._clip_cands = []
-        self._update_clip_card()
-        if links:
-            self._add_urls(links)
-
-    # ---------------- 剪贴板内联提示 ----------------
+    # ---------------- 剪贴板监听（后台线程轮询，链接交给页面填入地址栏） ----------------
     @staticmethod
     def _get_clip_seq():
         try:
@@ -1021,127 +1153,127 @@ class App:
         except Exception:
             return None
 
-    def _clip_tick(self):
-        try:
-            if not self.root.winfo_exists():
-                return
-            if self.clipboard_on:
+    def _ensure_clip_thread(self):
+        th = self._clip_thread
+        if th is not None and th.is_alive():
+            return
+        th = threading.Thread(target=self._clipboard_loop, daemon=True,
+                              name="wid-clipboard")
+        self._clip_thread = th
+        th.start()
+
+    def _clipboard_loop(self):
+        """每 0.6s 检查剪贴板序号；有变化则读取文本并识别图集链接。"""
+        while not self._state_closing.wait(0.6):
+            try:
+                if not self.clipboard_on:
+                    continue
                 changed = False
                 seq = self._get_clip_seq()
                 if seq is not None:
                     if seq != self._clip_seq:
-                        self._clip_seq = seq
+                        with self._state_lock:
+                            self._clip_seq = seq
                         changed = True
                 else:
-                    try:
-                        text = self.root.clipboard_get()
-                    except tk.TclError:
-                        text = ""
+                    text = read_clipboard_text()
                     if text != self._clip_text:
                         self._clip_text = text
                         changed = True
                 if changed:
-                    try:
-                        text = self.root.clipboard_get()
-                    except tk.TclError:
-                        text = ""
+                    text = read_clipboard_text()
                     if text:
                         self._check_clipboard_links(text)
-            self.root.after(600, self._clip_tick)
-        except tk.TclError:
-            pass
+            except Exception:
+                pass
 
     def _check_clipboard_links(self, text: str):
         cands = [u for u in extract_link_lines(text) if is_supported_album_url(u)]
         if not cands:
             return
-        blocked = {url_key(t.url) for t in self.engine.tasks} | self.done_keys
-        new = [u for u in cands if url_key(u) not in blocked]
-        if new:
-            self._clip_cands = new
-            self._update_clip_card()
+        with self._state_lock:
+            with self.engine._lock:
+                tasks = list(self.engine.tasks)
+            blocked = {url_key(t.url) for t in tasks} | self.done_keys
+            new = [u for u in cands if url_key(u) not in blocked]
+            if not new:
+                return
+            self._pending_input.extend(new)
+            self._clip_cands = list(new)
+            self._rev += 1
 
-    def _update_clip_card(self):
-        try:
-            n = len(self._clip_cands)
-            if not self.clipboard_on:
-                self.clip_lbl.configure(text="剪贴板监听已关闭")
-            elif n:
-                self.clip_lbl.configure(text=f"剪贴板发现新链接 {n} 个")
-            else:
-                self.clip_lbl.configure(text="剪贴板监听中")
-            self.clip_add_btn.configure(state="normal" if n else "disabled")
-        except tk.TclError:
-            pass
+    def set_clipboard(self, on):
+        on = bool(on)
+        with self._state_lock:
+            self.clipboard_on = on
+            self.cfg["clipboard"] = on
+            save_config(dict(self.cfg))
+            if on:
+                self._clip_seq = self._get_clip_seq()
+            self._rev += 1
+        if on:
+            self._ensure_clip_thread()
+        return {"ok": True}
 
     # ---------------- 任务列表与行操作 ----------------
     def set_category(self, key: str):
-        self._category = key
-        self.refresh_tasks()
+        if not any(k == key for k, _ in CATEGORIES):
+            key = "all"
+        with self._state_lock:
+            self._category = key
+            self._force_full = True
+            self._rev += 1
+        return {"ok": True}
 
-    def _visible_tasks(self) -> list:
+    def task_action(self, task_id: str, action: str):
         with self.engine._lock:
-            tasks = list(self.engine.tasks)
-        cat = self._category
-        if cat == "all":
-            return tasks
-        if cat == "active":
-            return [t for t in tasks if t.phase == "downloading"]
-        if cat == "done":
-            return [t for t in tasks if t.phase == "done"]
-        return [t for t in tasks if t.phase == cat]
-
-    def refresh_tasks(self):
-        if not self.rows_frame.winfo_exists():
-            return
-        for w in self.rows_frame.winfo_children():
-            w.destroy()
-        vis = self._visible_tasks()
-        show_del = self._category == "done"
-        for t in vis:
-            TaskRow(self.rows_frame, t, self, show_del)
-        self._on_rows_configure()
-        counts = {k: 0 for k, _ in CATEGORIES}
-        with self.engine._lock:
-            for t in self.engine.tasks:
-                counts["all"] += 1
-                if t.phase == "downloading":
-                    counts["active"] += 1
-                if t.phase in counts:
-                    counts[t.phase] += 1
-        for k, label in CATEGORIES:
-            self.cat_btns[k].configure(text=f"{label} ({counts[k]})")
-
-    def update_task_row(self, task: Task):
-        row = getattr(task, "_row", None)
-        if row is not None and row.frame.winfo_exists():
-            row.update()
-            self._on_rows_configure()
+            t = next((x for x in self.engine.tasks if x.id == task_id), None)
+        if t is None:
+            return {"ok": False}
+        if action == "toggle":
+            self.toggle_task(t)
+        elif action == "delete":
+            self.delete_task(t)
+        elif action == "open":
+            self.open_task_folder(t)
+        else:
+            return {"ok": False}
+        with self._state_lock:
+            self._rev += 1
+        return {"ok": True}
 
     def toggle_task(self, t: Task):
+        name = short_title(t.title or short_url(t.url))
         if t.phase in ("queued", "parsing", "downloading"):
             self.engine.pause_task(t)
-            self.set_status(f"已暂停: {short_title(t.title or short_url(t.url))}")
+            self.set_status(f"已暂停: {name}")
+        elif self._category == "done" and t.phase == "done":
+            self.engine.redownload_task(t)
+            self.set_status(f"重下（覆盖）: {name}")
         else:
             self.engine.start_task(t)
-            self.set_status(f"已启动: {short_title(t.title or short_url(t.url))}")
+            self.set_status(f"已启动: {name}")
 
     def delete_task(self, t: Task):
-        """删除已完成的一条下载记录（不删除磁盘文件）。"""
+        """删除一条下载记录（不删除磁盘文件）。"""
         self.engine.remove(t.id)
-        self.done_keys.discard(url_key(t.url))
-        self.cfg["done_urls"] = [u for u in (self.cfg.get("done_urls") or [])
-                                 if url_key(u) != url_key(t.url)]
-        save_config(self.cfg)
-        self.refresh_tasks()
+        k = url_key(t.url)
+        with self._state_lock:
+            self.done_keys.discard(k)
+            self.cfg["done_urls"] = [u for u in (self.cfg.get("done_urls") or [])
+                                     if url_key(u) != k]
+            save_config(dict(self.cfg))
         self.set_status(f"已删除记录: {short_title(t.title or short_url(t.url))}（保留本地文件）")
 
     def open_task_folder(self, t: Task):
-        d = t.out_dir or self.task_out_dir(t.parser_id, t.title)
+        d = t.out_dir or self.task_out_dir(t.parser_id, t.title, t.images_total)
         self._open_folder(d)
+        return d
 
-    def open_default_folder(self):
-        self._open_folder(self.dir_var.get().strip() or self.default_dir)
+    def open_folder(self, path: str = ""):
+        d = (path or "").strip() or self.current_save_dir or self.default_dir
+        self._open_folder(d)
+        return {"ok": True}
 
     @staticmethod
     def _open_folder(d: str):
@@ -1153,12 +1285,16 @@ class App:
                 subprocess.Popen(["open", d])
             else:
                 subprocess.Popen(["xdg-open", d])
-        except Exception as e:
+        except Exception:
             pass
 
+    def open_sites_dir(self):
+        self._open_folder(os.path.join(APP_DIR, "sites"))
+        return {"ok": True}
+
     # ---------------- 下载路径与会话 ----------------
-    def task_out_dir(self, parser_id: str, title: str) -> str:
-        # 后台线程调用，只能读纯字符串缓存，不可访问 Tk 变量
+    def task_out_dir(self, parser_id: str, title: str, image_count: int = 0) -> str:
+        # 后台线程调用，只能读纯字符串缓存
         default = self.current_save_dir or self.default_dir
         if self.site_per_dir and parser_id:
             base = (self.site_dirs.get(parser_id) or "").strip()
@@ -1166,8 +1302,8 @@ class App:
                 base = os.path.join(default, parser_id)
         else:
             base = default
-        from sites.base import sanitize_title
-        return os.path.join(base, sanitize_title(title or "album"))
+        from sites.base import album_folder_title
+        return os.path.join(base, album_folder_title(title or "album", image_count))
 
     def download_headers(self, url: str, parser_id: str) -> dict:
         h = dict(HEADERS)
@@ -1224,524 +1360,462 @@ class App:
 
     def mark_done(self, url: str):
         k = url_key(url)
-        if k in self.done_keys:
+        with self._state_lock:
+            if k in self.done_keys:
+                return
+            self.done_keys.add(k)
+            lst = list(self.cfg.get("done_urls") or [])
+            lst.append(url.strip().rstrip("/") + "/")
+            self.cfg["done_urls"] = lst[-1000:]
+            save_config(dict(self.cfg))
+
+    # ---------------- .url 快捷方式扫描 ----------------
+    def _shortcut_roots(self) -> list:
+        roots, seen_dirs = [], set()
+        candidates = ([self.default_dir] + list(self.dir_history)
+                      + list((self.site_dirs or {}).values()))
+        for d in candidates:
+            if not d or not os.path.isdir(d):
+                continue
+            key = os.path.normcase(os.path.abspath(d))
+            if key not in seen_dirs:
+                seen_dirs.add(key)
+                roots.append(d)
+        return roots
+
+    def _apply_done_shortcuts(self, urls) -> int:
+        added = []
+        with self._state_lock:
+            for u in urls:
+                k = url_key(u)
+                if k and k not in self.done_keys:
+                    self.done_keys.add(k)
+                    added.append(u.strip().rstrip("/") + "/")
+            if added:
+                lst = list(self.cfg.get("done_urls") or [])
+                have = {url_key(x) for x in lst}
+                lst.extend(x for x in added if url_key(x) not in have)
+                self.cfg["done_urls"] = lst[-1000:]
+                save_config(dict(self.cfg))
+        return len(added)
+
+    def _start_done_shortcut_scan(self):
+        """启动时把目录扫描放到后台线程，避免大目录拖慢首屏显示。"""
+        if self._done_scan_started:
             return
-        self.done_keys.add(k)
-        lst = self.cfg.get("done_urls") or []
-        lst.append(url.strip().rstrip("/") + "/")
-        self.cfg["done_urls"] = lst[-1000:]
-        save_config(self.cfg)
-
-    # ---------------- 保存目录历史下拉 ----------------
-    def _remember_default_dir(self):
-        d = self.dir_var.get().strip()
-        if d:
-            self.default_dir = d
-            self.current_save_dir = d
-            self.cfg["save_dir"] = d
-            save_config(self.cfg)
-
-    def _add_dir_history(self, d: str):
-        d = os.path.normpath(d)
-        key = os.path.normcase(d)
-        self.dir_history = [p for p in self.dir_history if os.path.normcase(p) != key]
-        self.dir_history.insert(0, d)
-        self.cfg["save_dirs"] = self.dir_history[:30]
-        self.cfg["save_dir"] = d
-        save_config(self.cfg)
-
-    def _delete_dir_history(self, d: str):
-        key = os.path.normcase(os.path.normpath(d))
-        self.dir_history = [p for p in self.dir_history if os.path.normcase(p) != key]
-        self.cfg["save_dirs"] = self.dir_history
-        if self.dir_var.get().strip() and os.path.normcase(os.path.normpath(self.dir_var.get().strip())) == key:
-            new = self.dir_history[0] if self.dir_history else os.path.join(APP_DIR, "downloads")
-            self.dir_var.set(new)
-            self.default_dir = new
-            self.cfg["save_dir"] = new
-        save_config(self.cfg)
-        self._close_dir_popup()
-        self.set_status(f"已删除记忆路径: {short_dir(d)}")
-
-    def _close_dir_popup(self):
-        if self._popup is not None:
-            try:
-                self._popup.destroy()
-            except tk.TclError:
-                pass
-            self._popup = None
-
-    def _show_dir_popup(self):
-        self._close_dir_popup()
-        pop = tk.Toplevel(self.root)
-        self._popup = pop
-        pop.overrideredirect(True)
-        pop.configure(bg=CARD, highlightthickness=1, highlightbackground=BORDER)
-        x = self.dir_menu_btn.winfo_rootx() - 320
-        y = self.dir_menu_btn.winfo_rooty() + self.dir_menu_btn.winfo_height() + 2
-        pop.geometry(f"340x{max(34, min(260, 30 * max(1, len(self.dir_history))))}+{x}+{y}")
-        wrap = tk.Frame(pop, bg=CARD)
-        wrap.pack(fill="both", expand=True)
-        if not self.dir_history:
-            tk.Label(wrap, text="暂无历史路径", bg=CARD, fg=MUTED,
-                     font=(FAMILY, 9)).pack(padx=10, pady=8, anchor="w")
+        roots = self._shortcut_roots()
+        if not roots:
             return
-        for p in self.dir_history:
-            row = tk.Frame(wrap, bg=CARD)
-            row.pack(fill="x", padx=4, pady=1)
-            btn = tk.Button(row, text=short_dir(p, 38), bg=CARD, fg=TEXT,
-                            activebackground="#dbe5ff", relief="flat", bd=0,
-                            anchor="w", font=(FAMILY, 9), cursor="hand2",
-                            command=lambda v=p: (self.dir_var.set(v), self._close_dir_popup()))
-            btn.pack(side="left", fill="x", expand=True)
-            tk.Button(row, image=self._minus_icon, bg=CARD, activebackground=DANGER_BG,
-                      relief="flat", bd=0, cursor="hand2",
-                      command=lambda v=p: self._delete_dir_history(v)).pack(side="right")
-        pop.bind("<FocusOut>", lambda e: self._close_dir_popup())
-
-    def pick_dir(self):
-        cur = self.dir_var.get().strip()
-        d = filedialog.askdirectory(initialdir=cur if os.path.isdir(cur) else APP_DIR,
-                                    title="选择保存目录")
-        if d:
-            d = os.path.normpath(d)
-            self.dir_var.set(d)
-            self._add_dir_history(d)
-
-    # ---------------- 设置页（方案 2） ----------------
-    def open_settings(self):
-        SettingsDialog(self, self.root)
-
-    def persist_settings(self):
-        self.cfg["parse_workers"] = self.parse_workers
-        self.cfg["download_workers"] = self.download_workers
-        self.cfg["site_per_dir"] = self.site_per_dir
-        self.cfg["clipboard"] = self.clipboard_on
-        self.cfg["site_dirs"] = self.site_dirs
-        self.cfg["site_cookies"] = self.site_cookies
-        save_config(self.cfg)
-        self.engine.set_download_workers(self.download_workers)
-        self._update_clip_card()
-        self.set_status("设置已保存")
-
-    def _on_close(self):
-        self._close_dir_popup()
-        for t in self.engine.tasks:
-            t.stop_evt.set()
-        self.engine.save()
-        if self._cookie_dirty:
-            cfg = dict(self.cfg)
-            cfg["site_cookies"] = dict(self.site_cookies)
-            save_config(cfg)
-            self._cookie_dirty = False
-        self.root.destroy()
-
-
-class SettingsDialog:
-    """设置页：顶部「站点配置 / 全局设置」双标签，左站点列表 + 右站点详情。"""
-
-    def __init__(self, app: App, parent: tk.Tk):
-        self.app, self.parent = app, parent
-        self.current_site = None
-        self.site_vars = {}
-        self.dirs = dict(app.site_dirs)
-        self.cookies = dict(app.site_cookies)
-        self.dlg = tk.Toplevel(parent)
-        self.dlg.title("设置 - WebImageDownloader")
-        self.dlg.configure(bg=BG)
-        self.dlg.resizable(False, False)
-        self.dlg.transient(parent)
-        self.dlg.grab_set()
-        self.dlg.geometry("660x470")
-        self._center()
-        self._build()
-        self.dlg.protocol("WM_DELETE_WINDOW", self.close)
-
-    def _center(self):
-        self.dlg.update_idletasks()
-        x = self.parent.winfo_rootx() + max(0, (self.parent.winfo_width() - 660) // 2)
-        y = self.parent.winfo_rooty() + max(0, (self.parent.winfo_height() - 470) // 2)
-        self.dlg.geometry(f"660x470+{x}+{y}")
-
-    def _build(self):
-        d = self.dlg
-        head = tk.Frame(d, bg=CARD)
-        head.pack(fill="x")
-        tk.Label(head, text="设置", bg=CARD, fg=TEXT,
-                 font=(FAMILY, 12, "bold")).pack(side="left", padx=16, pady=10)
-        tk.Button(head, text="×", bg=CARD, fg=MUTED, relief="flat", bd=0,
-                  font=(FAMILY, 14), cursor="hand2", command=self.close).pack(side="right", padx=12)
-
-        tabs = tk.Frame(head, bg=CARD)
-        tabs.pack(side="left", padx=10)
-        self.tab_site = ttk.Button(tabs, text="站点配置", style="Mini.TButton",
-                                   command=lambda: self.show_tab("site"))
-        self.tab_site.pack(side="left", padx=2, pady=4)
-        self.tab_global = ttk.Button(tabs, text="全局设置", style="Mini.TButton",
-                                     command=lambda: self.show_tab("global"))
-        self.tab_global.pack(side="left", padx=2, pady=4)
-        tk.Frame(d, bg=BORDER, height=1).pack(fill="x")
-
-        self.body = tk.Frame(d, bg=BG)
-        self.body.pack(fill="both", expand=True, padx=12, pady=10)
-        self.site_page = tk.Frame(self.body, bg=BG)
-        self.global_page = tk.Frame(self.body, bg=BG)
-
-        self._build_global_page()
-        self._build_site_page()
-
-        foot = tk.Frame(d, bg=CARD)
-        foot.pack(fill="x")
-        ttk.Button(foot, text="取消", style="Mini.TButton",
-                   command=self.close).pack(side="right", padx=12, pady=8)
-        ttk.Button(foot, text="保存", style="Accent.TButton",
-                   command=self.save).pack(side="right", padx=(0, 4), pady=6)
-
-        self.show_tab("site")
-
-    def _build_site_page(self):
-        left = tk.Frame(self.site_page, bg=CARD, highlightthickness=1,
-                        highlightbackground=BORDER, width=160)
-        left.pack(side="left", fill="y", padx=(0, 10))
-        left.pack_propagate(False)
-        tk.Label(left, text="已加载解析器", bg=CARD, fg=MUTED,
-                 font=(FAMILY, 8)).pack(anchor="w", padx=10, pady=(8, 4))
-        sites = list_sites()
-        self.site_buttons = {}
-        for sid, name in sites:
-            b = ttk.Button(left, text=sid, style="Cat.TButton",
-                           command=lambda k=sid: self.select_site(k))
-            b.pack(fill="x", padx=6, pady=1)
-            self.site_buttons[sid] = b
-        if not sites:
-            tk.Label(left, text="无解析器", bg=CARD, fg=MUTED,
-                     font=(FAMILY, 9)).pack(padx=10, pady=6)
-        self.mode_hint = tk.Label(left, text="", bg=CARD, fg=MUTED,
-                                  font=(FAMILY, 8), justify="left", wraplength=140)
-        self.mode_hint.pack(anchor="w", padx=10, pady=(10, 6))
-
-        right = tk.Frame(self.site_page, bg=CARD, highlightthickness=1,
-                         highlightbackground=BORDER)
-        right.pack(side="left", fill="both", expand=True)
-        self.site_title = tk.Label(right, text="", bg=CARD, fg=TEXT,
-                                   font=(FAMILY, 11, "bold"))
-        self.site_title.pack(anchor="w", padx=14, pady=(12, 8))
-
-        self.dir_var = tk.StringVar()
-        tk.Label(right, text="独立下载路径", bg=CARD, fg=MUTED,
-                 font=(FAMILY, 9)).pack(anchor="w", padx=14)
-        r1 = tk.Frame(right, bg=CARD)
-        r1.pack(fill="x", padx=14, pady=(4, 12))
-        ttk.Entry(r1, textvariable=self.dir_var).pack(side="left", fill="x", expand=True)
-        ttk.Button(r1, text="浏览", style="Mini.TButton",
-                   command=self.pick_site_dir).pack(side="left", padx=(6, 0))
-
-        tk.Label(right, text="Cookie（可选，本机加密保存）", bg=CARD, fg=MUTED,
-                 font=(FAMILY, 9)).pack(anchor="w", padx=14)
-        self.cookie_text = tk.Text(right, height=4, wrap="word", relief="flat", bd=0,
-                                   bg="#f8fafc", fg=TEXT, font=(FAMILY, 9),
-                                   padx=8, pady=6, highlightthickness=1,
-                                   highlightbackground=BORDER)
-        self.cookie_text.pack(fill="x", padx=14, pady=(4, 6))
-        crow = tk.Frame(right, bg=CARD)
-        crow.pack(fill="x", padx=14, pady=(0, 6))
-        ttk.Button(crow, text="获取 Cookie", style="Accent.TButton",
-                   command=self.open_cookie_fetcher).pack(side="left")
-        tk.Label(crow, text="打开独立 Edge 窗口登录/刷新后自动抓取（含 HttpOnly）",
-                 bg=CARD, fg=MUTED, font=(FAMILY, 8)).pack(side="left", padx=(8, 0))
-        self.site_vars["dir"] = self.dir_var
-        if sites:
-            self.select_site(sites[0][0])
-
-    def _build_global_page(self):
-        p = self.global_page
-        row1 = tk.Frame(p, bg=CARD, highlightthickness=1, highlightbackground=BORDER)
-        row1.pack(fill="x", pady=(0, 10))
-        self.per_dir_var = tk.BooleanVar(value=self.app.site_per_dir)
-        tk.Checkbutton(row1, text="按站点分目录", variable=self.per_dir_var,
-                       bg=CARD, fg=TEXT, font=(FAMILY, 10, "bold"),
-                       command=self._update_mode_hint).pack(anchor="w", padx=14, pady=(10, 2))
-        tk.Label(row1, text="打开后每个解析器使用自己的独立下载路径；关闭则全部使用默认路径",
-                 bg=CARD, fg=MUTED, font=(FAMILY, 8)).pack(anchor="w", padx=14, pady=(0, 10))
-
-        row2 = tk.Frame(p, bg=CARD, highlightthickness=1, highlightbackground=BORDER)
-        row2.pack(fill="x", pady=(0, 10))
-        tk.Label(row2, text="默认下载路径", bg=CARD, fg=TEXT,
-                 font=(FAMILY, 9, "bold")).pack(anchor="w", padx=14, pady=(10, 4))
-        r = tk.Frame(row2, bg=CARD)
-        r.pack(fill="x", padx=14, pady=(0, 10))
-        self.def_dir_var = tk.StringVar(value=self.app.default_dir)
-        ttk.Entry(r, textvariable=self.def_dir_var).pack(side="left", fill="x", expand=True)
-        ttk.Button(r, text="浏览", style="Mini.TButton",
-                   command=self.pick_default_dir).pack(side="left", padx=(6, 0))
-
-        row3 = tk.Frame(p, bg=CARD, highlightthickness=1, highlightbackground=BORDER)
-        row3.pack(fill="x", pady=(0, 10))
-        g = tk.Frame(row3, bg=CARD)
-        g.pack(fill="x", padx=14, pady=10)
-        tk.Label(g, text="并发解析数", bg=CARD, fg=TEXT,
-                 font=(FAMILY, 9)).pack(side="left")
-        self.parse_var = tk.StringVar(value=str(self.app.parse_workers))
-        tk.Spinbox(g, from_=1, to=16, width=5, textvariable=self.parse_var,
-                   font=(FAMILY, 9)).pack(side="left", padx=(6, 18))
-        tk.Label(g, text="并发下载数", bg=CARD, fg=TEXT,
-                 font=(FAMILY, 9)).pack(side="left")
-        self.dl_var = tk.StringVar(value=str(self.app.download_workers))
-        tk.Spinbox(g, from_=1, to=16, width=5, textvariable=self.dl_var,
-                   font=(FAMILY, 9)).pack(side="left", padx=(6, 18))
-        self.clip_var = tk.BooleanVar(value=self.app.clipboard_on)
-        tk.Checkbutton(g, text="剪贴板监听", variable=self.clip_var,
-                       bg=CARD, fg=TEXT, font=(FAMILY, 9)).pack(side="left")
-
-        row4 = tk.Frame(p, bg=CARD, highlightthickness=1, highlightbackground=BORDER)
-        row4.pack(fill="x")
-        r4 = tk.Frame(row4, bg=CARD)
-        r4.pack(fill="x", padx=14, pady=10)
-        tk.Label(r4, text="重启后任务默认暂停，需手动点每行「启动」",
-                 bg=CARD, fg=MUTED, font=(FAMILY, 8)).pack(side="left")
-        ttk.Button(r4, text="打开解析器目录", style="Mini.TButton",
-                   command=self.open_sites_dir).pack(side="right")
-
-    def show_tab(self, which: str):
-        self.site_page.pack_forget()
-        self.global_page.pack_forget()
-        page = self.site_page if which == "site" else self.global_page
-        page.pack(fill="both", expand=True)
-        self.tab_site.configure(style="Accent.TButton" if which == "site" else "Mini.TButton")
-        self.tab_global.configure(style="Accent.TButton" if which == "global" else "Mini.TButton")
-
-    def _update_mode_hint(self):
-        txt = "当前：按站点分目录" if self.per_dir_var.get() else "当前：统一默认路径"
-        try:
-            self.mode_hint.configure(text=txt)
-        except tk.TclError:
-            pass
-
-    def select_site(self, sid: str):
-        if self.current_site:
-            self.dirs[self.current_site] = self.dir_var.get().strip()
-            self.cookies[self.current_site] = seal_secret(
-                self.cookie_text.get("1.0", "end").strip())
-        self.current_site = sid
-        for k, b in self.site_buttons.items():
-            b.configure(style="Accent.TButton" if k == sid else "Cat.TButton")
-        names = dict(list_sites())
-        self.site_title.configure(text=f"{sid}  ·  {names.get(sid, '')}")
-        self.dir_var.set(self.dirs.get(sid, ""))
-        self.cookie_text.delete("1.0", "end")
-        ck = unseal_secret(self.cookies.get(sid, ""))
-        if ck:
-            self.cookie_text.insert("1.0", ck)
-        self._update_mode_hint()
-
-    def pick_site_dir(self):
-        cur = self.dir_var.get().strip() or self.app.default_dir
-        d = filedialog.askdirectory(initialdir=cur if os.path.isdir(cur) else APP_DIR,
-                                    title="选择站点独立下载路径")
-        if d:
-            self.dir_var.set(os.path.normpath(d))
-
-    def pick_default_dir(self):
-        cur = self.def_dir_var.get().strip()
-        d = filedialog.askdirectory(initialdir=cur if os.path.isdir(cur) else APP_DIR,
-                                    title="选择默认下载路径")
-        if d:
-            self.def_dir_var.set(os.path.normpath(d))
-
-    def open_sites_dir(self):
-        self.app._open_folder(os.path.join(APP_DIR, "sites"))
-
-    def open_cookie_fetcher(self):
-        sid = self.current_site
-        if not sid:
-            return
-        self.dirs[sid] = self.dir_var.get().strip()
-        self.cookies[sid] = seal_secret(self.cookie_text.get("1.0", "end").strip())
-        initial = ""
-        for t in self.app.engine.tasks:
-            if t.parser_id == sid and t.url:
-                initial = t.url
-                break
-        if not initial:
-            initial = f"https://www.{sid}.com/"
-        self.cookie_dlg = CookieFetchDialog(self, sid, initial)
-
-    def save(self):
-        if self.current_site:
-            self.dirs[self.current_site] = self.dir_var.get().strip()
-            self.cookies[self.current_site] = seal_secret(
-                self.cookie_text.get("1.0", "end").strip())
-        self.app.site_dirs = self.dirs
-        self.app.site_cookies = self.cookies
-        self.app.site_per_dir = self.per_dir_var.get()
-        self.app.clipboard_on = self.clip_var.get()
-        self.app.parse_workers = self.app._clamp_workers(self.parse_var.get())
-        self.app.download_workers = self.app._clamp_workers(self.dl_var.get())
-        d = self.def_dir_var.get().strip()
-        if d:
-            self.app.default_dir = d
-            self.app.dir_var.set(d)
-            self.app._add_dir_history(d)
-        self.app.persist_settings()
-        self.close()
-
-    def close(self):
-        try:
-            self.dlg.grab_release()
-            self.dlg.destroy()
-        except tk.TclError:
-            pass
-
-
-class CookieFetchDialog:
-    """独立 Edge 窗口登录/刷新后，通过 CDP 抓取该站点 Cookie。"""
-
-    def __init__(self, settings: SettingsDialog, sid: str, start_url: str):
-        self.settings = settings
-        self.sid = sid
-        self.grabber = None
-        self.dlg = tk.Toplevel(settings.dlg)
-        self.dlg.title(f"获取 Cookie - {sid}")
-        self.dlg.configure(bg=BG)
-        self.dlg.resizable(False, False)
-        self.dlg.transient(settings.dlg)
-        self.dlg.grab_set()
-        self.dlg.geometry("660x400")
-        self._build(start_url)
-        self._center()
-        self.dlg.protocol("WM_DELETE_WINDOW", self.close)
-        self._launch(start_url)
-
-    def _center(self):
-        self.dlg.update_idletasks()
-        p = self.settings.dlg
-        x = p.winfo_rootx() + max(0, (p.winfo_width() - 660) // 2)
-        y = p.winfo_rooty() + max(0, (p.winfo_height() - 400) // 2)
-        self.dlg.geometry(f"660x400+{x}+{y}")
-
-    def _build(self, start_url):
-        d = self.dlg
-        head = tk.Frame(d, bg=CARD)
-        head.pack(fill="x")
-        tk.Label(head, text=f"获取 {self.sid} 的 Cookie", bg=CARD, fg=TEXT,
-                 font=(FAMILY, 12, "bold")).pack(side="left", padx=16, pady=10)
-        tk.Button(head, text="×", bg=CARD, fg=MUTED, relief="flat", bd=0,
-                  font=(FAMILY, 14), cursor="hand2", command=self.close).pack(
-            side="right", padx=12)
-        tk.Frame(d, bg=BORDER, height=1).pack(fill="x")
-
-        body = tk.Frame(d, bg=BG)
-        body.pack(fill="both", expand=True, padx=14, pady=10)
-        box = tk.Frame(body, bg=CARD, highlightthickness=1,
-                       highlightbackground=BORDER)
-        box.pack(fill="both", expand=True)
-        tk.Label(box, text="在打开的 Edge 窗口中登录目标站点，完成后点「刷新并抓取」",
-                 bg=CARD, fg=MUTED, font=(FAMILY, 9)).pack(anchor="w", padx=14, pady=(12, 4))
-
-        url_row = tk.Frame(box, bg=CARD)
-        url_row.pack(fill="x", padx=14, pady=(2, 8))
-        self.url_var = tk.StringVar(value=start_url)
-        ttk.Entry(url_row, textvariable=self.url_var).pack(
-            side="left", fill="x", expand=True)
-        ttk.Button(url_row, text="打开页面", style="Mini.TButton",
-                   command=self._relaunch).pack(side="left", padx=(6, 0))
-
-        self.status_lbl = tk.Label(box, text="正在打开 Edge…", bg=CARD, fg=MUTED,
-                                   font=(FAMILY, 9), anchor="w")
-        self.status_lbl.pack(fill="x", padx=14, pady=(0, 6))
-        self.result_text = tk.Text(box, height=5, wrap="word", relief="flat", bd=0,
-                                   bg="#f8fafc", fg=TEXT, font=(FAMILY, 9),
-                                   padx=8, pady=6, highlightthickness=1,
-                                   highlightbackground=BORDER, state="disabled")
-        self.result_text.pack(fill="both", expand=True, padx=14, pady=(0, 6))
-
-        foot = tk.Frame(d, bg=CARD)
-        foot.pack(fill="x")
-        ttk.Button(foot, text="取消", style="Mini.TButton",
-                   command=self.close).pack(side="right", padx=12, pady=8)
-        ttk.Button(foot, text="应用并关闭", style="Accent.TButton",
-                   command=self._apply).pack(side="right", padx=(0, 4), pady=6)
-        self.fetch_btn = ttk.Button(foot, text="刷新并抓取",
-                                    command=self._fetch)
-        self.fetch_btn.pack(side="right", padx=(0, 6), pady=6)
-
-    def _launch(self, url: str):
-        self.status_lbl.configure(text="正在打开 Edge 窗口…", fg=MUTED)
-        g = CookieGrabber(BROWSER_PROFILE, url)
+        self._done_scan_started = True
 
         def work():
-            err = g.start()
-            self.settings.app.ui(self._on_launched, g, err)
+            try:
+                urls = scan_url_shortcuts(roots)
+            except Exception:
+                return
+            if urls:
+                self.ui(self._on_shortcuts_scanned, urls)
 
-        threading.Thread(target=work, daemon=True).start()
+        threading.Thread(target=work, daemon=True, name="wid-shortcut-scan").start()
 
-    def _on_launched(self, g: CookieGrabber, err: str):
-        if err:
-            g.close()
-            self.status_lbl.configure(text=err, fg="#c0392b")
+    def _rescan_shortcuts_async(self):
+        """设置保存后（下载路径可能变化）后台重扫 .url 快捷方式。"""
+        roots = self._shortcut_roots()
+        if not roots:
             return
-        old, self.grabber = self.grabber, g
+
+        def work():
+            try:
+                urls = scan_url_shortcuts(roots)
+            except Exception:
+                return
+            if urls:
+                self._on_shortcuts_scanned(urls)
+
+        threading.Thread(target=work, daemon=True, name="wid-shortcut-scan").start()
+
+    def _on_shortcuts_scanned(self, urls):
+        n = self._apply_done_shortcuts(urls)
+        if n:
+            self.set_status(f"已从下载目录的 .url 快捷方式识别 {n} 条已下载记录")
+
+    # ---------------- 保存目录 ----------------
+    def set_save_dir(self, path: str):
+        p = (path or "").strip()
+        if not p:
+            return {"ok": False, "save_dir": self.current_save_dir or self.default_dir}
+        p = os.path.normpath(p)
+        with self._state_lock:
+            self.default_dir = p
+            self.current_save_dir = p
+            self.cfg["save_dir"] = p
+            save_config(dict(self.cfg))
+            self._rev += 1
+        return {"ok": True, "save_dir": p}
+
+    def _add_dir_history(self, d: str) -> str:
+        d = os.path.normpath(d)
+        key = os.path.normcase(d)
+        with self._state_lock:
+            self.dir_history = [p for p in self.dir_history if os.path.normcase(p) != key]
+            self.dir_history.insert(0, d)
+            self.cfg["save_dirs"] = self.dir_history[:30]
+            self.cfg["save_dir"] = d
+            save_config(dict(self.cfg))
+            self._rev += 1
+        return d
+
+    def _pick_folder_dialog(self, initial: str = "") -> str:
+        """弹出系统文件夹选择框（pywebview FOLDER_DIALOG），返回目录或空串。"""
+        wv = self._webview
+        if wv is None or self.window is None:
+            return ""
+        cur = (initial or "").strip()
+        if not os.path.isdir(cur):
+            cur = self.default_dir if os.path.isdir(self.default_dir) else APP_DIR
+        try:
+            res = self.window.create_file_dialog(wv.FOLDER_DIALOG, directory=cur)
+        except Exception:
+            return ""
+        if not res:
+            return ""
+        if isinstance(res, (list, tuple)):
+            res = res[0] if res else ""
+        res = str(res or "").strip()
+        return os.path.normpath(res) if res else ""
+
+    def pick_folder(self, initial: str = ""):
+        d = self._pick_folder_dialog(initial)
+        return {"ok": bool(d), "dir": d}
+
+    def pick_save_dir(self, initial: str = ""):
+        d = self._pick_folder_dialog(initial or self.current_save_dir)
+        if not d:
+            return {"ok": False}
+        with self._state_lock:
+            self.current_save_dir = d
+            self.default_dir = d
+            self._add_dir_history(d)
+        return {"ok": True, "save_dir": d}
+
+    def delete_dir_history(self, path: str):
+        d = (path or "").strip()
+        if not d:
+            return {"ok": False}
+        key = os.path.normcase(os.path.normpath(d))
+        with self._state_lock:
+            self.dir_history = [p for p in self.dir_history if os.path.normcase(p) != key]
+            self.cfg["save_dirs"] = self.dir_history[:30]
+            cur = (self.current_save_dir or self.default_dir or "").strip()
+            if cur and os.path.normcase(os.path.normpath(cur)) == key:
+                new = self.dir_history[0] if self.dir_history else os.path.join(APP_DIR, "downloads")
+                self.current_save_dir = new
+                self.default_dir = new
+                self.cfg["save_dir"] = new
+            save_config(dict(self.cfg))
+        self.set_status(f"已删除记忆路径: {short_dir(d)}")
+        return {"ok": True}
+
+    def set_col_widths(self, widths):
+        """保存列宽（拖拽表头分隔条后由页面调用）。"""
+        try:
+            vals = [max(80, min(900, int(v))) for v in list(widths)[:3]]
+        except (TypeError, ValueError):
+            return {"ok": False}
+        if len(vals) != 3:
+            return {"ok": False}
+        with self._state_lock:
+            self.col_widths = vals
+            self.saved_col_widths = vals
+            self.cfg["col_widths"] = vals
+            save_config(dict(self.cfg))
+        return {"ok": True, "col_widths": vals}
+
+    # ---------------- 设置 ----------------
+    def get_settings(self) -> dict:
+        return {
+            "sites": [{"id": sid, "name": name} for sid, name in list_sites()],
+            "site_dirs": dict(self.site_dirs),
+            "site_cookies": {k: unseal_secret(v) for k, v in self.site_cookies.items()},
+            "per_dir": bool(self.site_per_dir),
+            "clipboard": bool(self.clipboard_on),
+            "convert_webp": bool(self.convert_webp),
+            "theme": self.theme_mode,
+            "parse_workers": self.parse_workers,
+            "download_workers": self.download_workers,
+            "default_dir": self.current_save_dir or self.default_dir,
+        }
+
+    def save_settings(self, data):
+        try:
+            data = data or {}
+            dirs_in = data.get("site_dirs") if isinstance(data.get("site_dirs"), dict) else {}
+            cookies_in = data.get("site_cookies") if isinstance(data.get("site_cookies"), dict) else {}
+            with self._state_lock:
+                self.site_dirs = {str(k).strip(): str(v).strip() for k, v in dirs_in.items()
+                                  if str(k).strip() and str(v).strip()}
+                self.site_cookies = {str(k).strip(): seal_secret(str(v).strip())
+                                     for k, v in cookies_in.items()
+                                     if str(k).strip() and str(v).strip()}
+                self.site_per_dir = bool(data.get("per_dir"))
+                self.convert_webp = bool(data.get("convert_webp", self.convert_webp))
+                new_clip = bool(data.get("clipboard"))
+                if new_clip != self.clipboard_on:
+                    self.clipboard_on = new_clip
+                    if new_clip:
+                        self._clip_seq = self._get_clip_seq()
+                theme = data.get("theme")
+                self.theme_mode = theme if theme in ("auto", "light", "dark") else "auto"
+                self.parse_workers = self._clamp_workers(data.get("parse_workers", self.parse_workers))
+                self.download_workers = self._clamp_workers(data.get("download_workers", self.download_workers))
+                d = str(data.get("default_dir") or "").strip()
+                if d:
+                    d = os.path.normpath(d)
+                    self.default_dir = d
+                    self.current_save_dir = d
+                    self._add_dir_history(d)
+            self.persist_settings()
+            self._rescan_shortcuts_async()
+            return {"ok": True}
+        except Exception as e:
+            return {"ok": False, "msg": short_err(e)}
+
+    def persist_settings(self):
+        with self._state_lock:
+            self.cfg["parse_workers"] = self.parse_workers
+            self.cfg["download_workers"] = self.download_workers
+            self.cfg["site_per_dir"] = self.site_per_dir
+            self.cfg["clipboard"] = self.clipboard_on
+            self.cfg["convert_webp"] = self.convert_webp
+            self.cfg["theme"] = self.theme_mode
+            self.cfg["site_dirs"] = self.site_dirs
+            self.cfg["site_cookies"] = self.site_cookies
+            save_config(dict(self.cfg))
+            self.engine.set_download_workers(self.download_workers)
+        self.set_status("设置已保存")
+
+    # ---------------- Cookie 抓取（独立 Edge 窗口 + CDP） ----------------
+    def _set_cookie_status(self, status=None, kind=None, header=None):
+        with self._state_lock:
+            if status is not None:
+                self._cookie_status["status"] = status
+            if kind is not None:
+                self._cookie_status["kind"] = kind
+            if header is not None:
+                self._cookie_status["header"] = header
+            self._rev += 1
+
+    def cookie_launch(self, url: str = ""):
+        url = (url or "").strip() or "about:blank"
+        self._set_cookie_status(status="正在打开 Edge 窗口…", kind="muted", header="")
+
+        def work():
+            g = CookieGrabber(BROWSER_PROFILE, url)
+            try:
+                err = g.start()
+            except Exception as e:
+                err = short_err(e)
+            self.ui(self._on_cookie_launched, g, err)
+
+        threading.Thread(target=work, daemon=True, name="wid-cookie-launch").start()
+        return {"ok": True}
+
+    def _on_cookie_launched(self, g: CookieGrabber, err: str):
+        if err:
+            try:
+                g.close()
+            except Exception:
+                pass
+            self._set_cookie_status(status=err, kind="err", header="")
+            return
+        old, self._cookie_grabber = self._cookie_grabber, g
         if old is not None:
             threading.Thread(target=old.close, daemon=True).start()
-        self.status_lbl.configure(
-            text="Edge 已打开，登录/刷新后点「刷新并抓取」", fg=OK_FG)
+        self._set_cookie_status(status="Edge 已打开，登录/刷新后点「刷新并抓取」", kind="ok")
 
-    def _relaunch(self):
-        url = self.url_var.get().strip()
-        if not url:
-            return
-        self.fetch_btn.configure(state="disabled")
-        self._launch(url)
-
-    def _fetch(self):
-        g = self.grabber
+    def cookie_fetch(self, url: str = ""):
+        g = self._cookie_grabber
         if g is None:
-            self.status_lbl.configure(text="Edge 尚未就绪", fg="#c0392b")
-            return
-        self.fetch_btn.configure(state="disabled")
-        self.status_lbl.configure(text="正在读取 Cookie…", fg=MUTED)
-        domain = base_domain(self.url_var.get().strip() or g.start_url)
+            self._set_cookie_status(status="Edge 尚未就绪", kind="err")
+            return {"ok": False}
+        self._set_cookie_status(status="正在读取 Cookie…", kind="muted")
+        domain = base_domain((url or "").strip() or g.start_url)
 
         def work():
             try:
                 cookies = g.fetch(domain)
-                self.settings.app.ui(self._on_fetched, cookies, "")
+                self.ui(self._on_cookie_fetched, cookies, "")
             except Exception as e:
-                self.settings.app.ui(self._on_fetched, [], short_err(e))
+                self.ui(self._on_cookie_fetched, [], short_err(e))
 
-        threading.Thread(target=work, daemon=True).start()
+        threading.Thread(target=work, daemon=True, name="wid-cookie-fetch").start()
+        return {"ok": True}
 
-    def _on_fetched(self, cookies: list, err: str):
-        self.fetch_btn.configure(state="normal")
+    def _on_cookie_fetched(self, cookies: list, err: str):
         if err:
-            self.status_lbl.configure(text=f"抓取失败: {err}", fg="#c0392b")
+            self._set_cookie_status(status=f"抓取失败: {err}", kind="err")
             return
         header = cookies_to_header(cookies)
-        self.result_text.configure(state="normal")
-        self.result_text.delete("1.0", "end")
-        self.result_text.insert("1.0", header)
-        self.result_text.configure(state="disabled")
         n_http = sum(1 for c in cookies if c.get("httpOnly"))
-        self.status_lbl.configure(
-            text=f"已抓取 {len(cookies)} 个 Cookie（含 {n_http} 个 HttpOnly）",
-            fg=OK_FG if cookies else MUTED)
+        self._set_cookie_status(
+            status=f"已抓取 {len(cookies)} 个 Cookie（含 {n_http} 个 HttpOnly）",
+            kind="ok" if cookies else "muted", header=header)
 
-    def _apply(self):
-        header = self.result_text.get("1.0", "end").strip()
-        self.settings.cookie_text.delete("1.0", "end")
-        self.settings.cookie_text.insert("1.0", header)
-        self.settings.cookies[self.sid] = seal_secret(header)
-        self.close()
-
-    def close(self):
-        try:
-            self.dlg.grab_release()
-            self.dlg.destroy()
-        except tk.TclError:
-            pass
-        if self.grabber is not None:
-            g, self.grabber = self.grabber, None
+    def cookie_close(self):
+        g, self._cookie_grabber = self._cookie_grabber, None
+        if g is not None:
             threading.Thread(target=g.close, daemon=True).start()
+        return {"ok": True}
+
+    # ---------------- 关闭清理 ----------------
+    def _cleanup(self):
+        if self._cleaned:
+            return
+        self._cleaned = True
+        self._state_closing.set()
+        try:
+            for t in self.engine.tasks:
+                t.stop_evt.set()
+            self.engine.save()
+            if self._cookie_dirty:
+                with self._cookie_lock:
+                    cfg = dict(self.cfg)
+                    cfg["site_cookies"] = dict(self.site_cookies)
+                    save_config(cfg)
+                    self._cookie_dirty = False
+            g, self._cookie_grabber = self._cookie_grabber, None
+            if g is not None:
+                threading.Thread(target=g.close, daemon=True).start()
+            bridge, self._bridge = self._bridge, None
+            if bridge is not None:
+                bridge.stop()
+        except Exception:
+            pass
+
+    def _on_closing(self, *a):
+        try:
+            self._cleanup()
+        except Exception:
+            pass
+        return True
+
+    # ---------------- 窗口与启动 ----------------
+    def _load_ui_template(self) -> str:
+        for p in (os.path.join(RESOURCE_DIR, "web_ui", "index.html"),
+                  os.path.join(APP_DIR, "web_ui", "index.html")):
+            try:
+                with open(p, "r", encoding="utf-8") as f:
+                    return f.read()
+            except OSError:
+                continue
+        return ("<!DOCTYPE html><html><head><meta charset='utf-8'><title>WID</title></head>"
+                "<body style='font-family:sans-serif;padding:24px;color:#1f2937'>"
+                "<h3>界面资源缺失</h3><p>未找到 web_ui/index.html，请重新解压/打包程序。</p>"
+                "</body></html>")
+
+    def _make_html(self, init_state: dict) -> str:
+        tpl = self._load_ui_template()
+        theme = init_state.get("theme") or "light"
+        payload = json.dumps(init_state, ensure_ascii=False).replace("</", "<\\/")
+        html = tpl.replace("__THEME__", "dark" if theme == "dark" else "light")
+        html = html.replace("__TITLE__", APP_TITLE)
+        html = html.replace("__INIT__", payload)
+        return html
+
+    def _on_shown(self, *a):
+        """窗口显示后给 WinForms 窗口换上程序图标（默认是 exe 图标，这里用 ico 更清晰）。"""
+        ico = os.path.join(APP_DIR, "WebImageDownloader.ico")
+        if not os.path.exists(ico):
+            ico = os.path.join(RESOURCE_DIR, "WebImageDownloader.ico")
+        if not os.path.exists(ico):
+            return
+        name = APP_TITLE
+
+        def work():
+            try:
+                user32 = ctypes.windll.user32
+                user32.FindWindowW.restype = ctypes.c_void_p
+                user32.FindWindowW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
+                user32.LoadImageW.restype = ctypes.c_void_p
+                user32.LoadImageW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p,
+                                              ctypes.c_uint, ctypes.c_int, ctypes.c_int,
+                                              ctypes.c_uint]
+                user32.SendMessageW.restype = ctypes.c_void_p
+                user32.SendMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint,
+                                                ctypes.c_void_p, ctypes.c_void_p]
+                hwnd = None
+                deadline = time.time() + 4.0
+                while time.time() < deadline:
+                    hwnd = user32.FindWindowW(None, name)
+                    if hwnd:
+                        break
+                    time.sleep(0.1)
+                if not hwnd:
+                    return
+                IMAGE_ICON, LR_LOADFROMFILE = 1, 0x0010
+                WM_SETICON = 0x0080
+                for size, which in ((16, 0), (32, 1), (48, 1)):
+                    h = user32.LoadImageW(None, ico, IMAGE_ICON, size, size, LR_LOADFROMFILE)
+                    if h:
+                        user32.SendMessageW(hwnd, WM_SETICON, which, h)
+            except Exception:
+                pass
+
+        threading.Thread(target=work, daemon=True, name="wid-icon").start()
+
+    def run(self):
+        # 惰性导入：--list / --sites 不需要加载 webview
+        try:
+            import webview
+        except Exception as e:
+            ctypes.windll.user32.MessageBoxW(
+                None, f"缺少 pywebview：{e}\n\n请先执行 pip install pywebview。",
+                APP_TITLE, 0x10)
+            return
+        self._webview = webview
+
+        api = Api(self)
+        self._bridge = _UiBridge(api)
+        http_port = self._bridge.start()
+        init_state = self._init_state(http_port)
+        html = self._make_html(init_state)
+        theme = init_state.get("theme") or "light"
+        w, h = 960, 560
+        try:
+            sw = int(ctypes.windll.user32.GetSystemMetrics(0))
+            sh = int(ctypes.windll.user32.GetSystemMetrics(1))
+        except Exception:
+            sw, sh = 1920, 1080
+        x = max(0, (sw - w) // 2)
+        y = max(0, (sh - h) // 2 - 20)
+
+        self.window = webview.create_window(
+            APP_TITLE, html=html, js_api=api,
+            width=w, height=h, x=x, y=y, min_size=(880, 500),
+            background_color=THEME_BG.get(theme, THEME_BG["light"]),
+        )
+        self.window.events.shown += self._on_shown
+        self.window.events.closing += self._on_closing
+
+        self._ensure_clip_thread()
+        self._start_done_shortcut_scan()
+
+        err = None
+        try:
+            webview.start(gui="edgechromium", private_mode=True)
+        except Exception as e:
+            err = e
+        finally:
+            self._state_closing.set()
+            self._cleanup()
+        if err is not None:
+            try:
+                ctypes.windll.user32.MessageBoxW(
+                    None,
+                    f"界面启动失败：{err}\n\n请确认已安装 Microsoft Edge WebView2 Runtime。",
+                    APP_TITLE, 0x10)
+            except Exception:
+                pass
 
 
 # ---------------- 命令行测试模式 ----------------
@@ -1767,9 +1841,7 @@ def main():
         for fn, err in LOAD_ERRORS:
             print(f"[加载失败] {fn}: {err}")
         return
-    root = tk.Tk()
-    App(root)
-    root.mainloop()
+    App().run()
 
 
 if __name__ == "__main__":

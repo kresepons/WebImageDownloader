@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generator: Adobe Illustrator 26.0.2, SVG Export Plug-In . SVG Version: 6.00 Build 0)  -->
+<svg version="1.1" id="图层_1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" x="0px" y="0px"
+	 viewBox="0 0 512 512" style="enable-background:new 0 0 512 512;" xml:space="preserve">
+<style type="text/css">
+	.st0{clip-path:url(#SVGID_00000156589188374644135750000005685091772298321570_);}
+	.st1{fill:#DC3545;}
+	.st2{fill:none;stroke:#DC3545;stroke-width:32;}
+</style>
+<g>
+	<defs>
+		<rect id="SVGID_1_" x="0" y="0" transform="matrix(0.7098 -0.7044 0.7044 0.7098 -106.0361 254.639)" width="512" height="512"/>
+	</defs>
+	<clipPath id="SVGID_00000044893841556200986270000007838434892321316519_">
+		<use xlink:href="#SVGID_1_"  style="display:none;overflow:visible;"/>
+	</clipPath>
+	<g style="clip-path:url(#SVGID_00000044893841556200986270000007838434892321316519_);">
+		<path class="st1" d="M162.4,315l153.3-152.2c7.8-7.8,20.5-7.7,28.3,0.1l5.6,5.7c7.8,7.8,7.7,20.5-0.1,28.3L196.3,349.1
+			c-7.8,7.8-20.5,7.7-28.3-0.1l-5.6-5.7C154.6,335.5,154.6,322.8,162.4,315z"/>
+		<path class="st1" d="M315,349.6L162.9,196.3c-7.8-7.8-7.7-20.5,0.1-28.3l5.7-5.6c7.8-7.8,20.5-7.7,28.3,0.1l152.2,153.3
+			c7.8,7.8,7.7,20.5-0.1,28.3l-5.7,5.6C335.5,357.4,322.8,357.4,315,349.6z"/>
+		<circle class="st2" cx="256" cy="256" r="240"/>
+	</g>
+</g>
+</svg>
